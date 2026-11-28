@@ -1,17 +1,36 @@
-.venv/
+# Secrets and local settings
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.crt
+.pulseops-agent-token
+ops/load/agent-credentials*.json*
+ops/load/user-credentials*.json*
+
+# Node and TypeScript build output
+node_modules/
+dist/
+coverage/
+.nyc_output/
+.tsbuildinfo
+
+# Local runtime data and logs
+pulseops.db
+pulseops.db-*
+*.log
+npm-debug.log*
+
+# Legacy Python artifacts
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
-dist/
-build/
 *.egg-info/
-pulseops.db
-pulseops.db-*
-*.log
+
 .DS_Store
+Thumbs.db

@@ -1,6 +1,11 @@
-const state = { overview: null, servers: [], alerts: [], settings: null, series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
+const state = { overview: null, servers: [], serverTotal: 0, serverOffset: 0, serverLimit: 50, serverQuery: "", alerts: [], settings: null, users: [], userTotal: 0, userOffset: 0, userLimit: 50, userQuery: "", series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
 let hasLoaded = false;
-let adminToken = "";
+let isAuthenticated = false;
+let currentUser = null;
+let eventStreamAbort = null;
+let eventReconnectTimer = null;
+let eventRefreshTimer = null;
+let autoRefreshTimer = null;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const fmt = (value, digits = 0) => `${Number(value || 0).toFixed(digits)}%`;
@@ -14,13 +19,17 @@ const safe = (text) => String(text ?? "").replace(/[&<>"']/g, char => ({ "&": "&
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  if (adminToken && path.startsWith("/api/")) headers.set("Authorization", `Bearer ${adminToken}`);
-  const response = await fetch(path, { ...options, headers });
+  const method = String(options.method || "GET").toUpperCase();
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && path.startsWith("/api/") && !path.endsWith("/auth/login")) {
+    const csrf = document.cookie.split(";").map(item => item.trim()).find(item => item.startsWith("pulseops_csrf="));
+    if (csrf) headers.set("X-CSRF-Token", csrf.slice("pulseops_csrf=".length));
+  }
+  const response = await fetch(path, { ...options, headers, credentials: "same-origin" });
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try { const body = await response.json(); message = body.detail || message; } catch { /* non-JSON error body */ }
-    if (response.status === 401 && adminToken && !$("#admin-login-dialog").open) {
-      adminToken = "";
+    if (response.status === 401 && isAuthenticated && !$("#admin-login-dialog").open) {
+      isAuthenticated = false;
       window.location.reload();
     }
     throw new Error(message);
@@ -93,6 +102,18 @@ function renderStats() {
 }
 
 function renderHealth() {
+  const overview = state.overview;
+  if (overview) {
+    const total = Number(overview.total_servers || 0);
+    const online = Number(overview.online_servers || 0);
+    const warning = Math.min(online, Number(overview.warning_servers || 0));
+    const offline = Math.max(0, total - online);
+    const angle = total ? online / total * 360 : 0;
+    const warningAngle = total ? warning / total * 360 : 0;
+    $("#health-ring").innerHTML = '<div class="health-ring" style="--online-angle:' + angle + 'deg;--warning-angle:' + warningAngle + 'deg"><div class="ring-center"><strong>' + online + '</strong><small>of ' + total + ' online</small></div></div>';
+    $("#health-legend").innerHTML = '<div><i class="health-dot"></i> Healthy <strong>' + (online - warning) + '</strong></div><div><i class="health-dot warn"></i> Warning <strong>' + warning + '</strong></div><div><i class="health-dot off"></i> Offline <strong>' + offline + '</strong></div>';
+    return;
+  }
   const counts = { online: 0, warning: 0, offline: 0 };
   state.servers.forEach(server => counts[statusOf(server)]++);
   const total = state.servers.length || 1;
@@ -154,11 +175,25 @@ function renderServers() {
   if ($("#fleet-summary")) $("#fleet-summary").textContent = `${filtered.length} of ${state.servers.length} machines`;
 }
 
+function renderServerPages() {
+  const overviewServers = state.overview?.servers || [];
+  $("#server-table").innerHTML = tableMarkup(overviewServers.slice(0, 5));
+  $("#full-server-table").innerHTML = tableMarkup(state.servers, true);
+  const start = state.serverTotal === 0 ? 0 : state.serverOffset + 1;
+  const end = Math.min(state.serverOffset + state.servers.length, state.serverTotal);
+  $("#fleet-summary").textContent = start + "–" + end + " of " + state.serverTotal + " machines";
+  $("#server-prev").disabled = state.serverOffset <= 0;
+  $("#server-next").disabled = state.serverOffset + state.serverLimit >= state.serverTotal;
+}
+
 function renderSettings() {
   if (!state.settings) return;
+  const canManage = currentUser?.role === "owner" || currentUser?.role === "admin";
   const form = $("#threshold-form");
   for (const [key, value] of Object.entries(state.settings.thresholds)) form.elements[key].value = value;
+  form.querySelectorAll("input, button").forEach(element => { element.disabled = !canManage; });
   $("#api-address").textContent = location.origin;
+  $("#refresh-interval").textContent = String(state.settings.refresh_seconds) + " seconds";
   $("#demo-state").textContent = state.settings.demo_enabled ? "Enabled · simulated" : "Disabled";
   $("#demo-banner").classList.toggle("hidden", !state.settings.demo_enabled || sessionStorage.getItem("hide-demo") === "1");
   const aiEnabled = Boolean(state.settings.ai_enabled);
@@ -168,24 +203,61 @@ function renderSettings() {
     : "Advisor is off. Set PULSEOPS_AI_ENABLED=1 and OPENAI_API_KEY in .env, then restart PulseOps.";
 }
 
+function renderWorkspaceUsers() {
+  const panel = $("#workspace-users-panel");
+  if (currentUser?.role !== "owner") {
+    panel.classList.add("hidden");
+    return;
+  }
+  panel.classList.remove("hidden");
+  $("#workspace-users").innerHTML = state.users.map(user => {
+    const actions = user.role === "owner" ? "Owner account" :
+      `<button class="small-action" data-action="toggle-user" data-user-id="${safe(user.id)}" data-active="${user.active}">${user.active ? "Disable" : "Enable"}</button> <button class="small-action" data-action="reset-user-password" data-user-id="${safe(user.id)}">Set password</button> <button class="small-action danger" data-action="remove-user" data-user-id="${safe(user.id)}">Remove</button>`;
+    return `<tr><td>${safe(user.email)}</td><td>${safe(user.role)}</td><td>${user.active ? "Active" : "Disabled"}</td><td><div class="row-actions">${actions}</div></td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="muted-label">No workspace members yet.</td></tr>`;
+  const start = state.userTotal === 0 ? 0 : state.userOffset + 1;
+  const end = Math.min(state.userOffset + state.userLimit, state.userTotal);
+  $("#user-summary").textContent = `${start}–${end} of ${state.userTotal} members`;
+  $("#user-prev").disabled = state.userOffset <= 0;
+  $("#user-next").disabled = state.userOffset + state.userLimit >= state.userTotal;
+}
+
 function render() {
-  renderStats(); renderServers(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings();
-  $("#nav-server-count").textContent = state.servers.length;
+  renderStats(); renderServerPages(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings(); renderWorkspaceUsers();
+  document.body.dataset.role = currentUser?.role || "";
+  const canManage = currentUser?.role === "owner" || currentUser?.role === "admin";
+  $$('[data-action="add-server"], [data-action="edit-server"], [data-action="delete-server"], [data-action="ack-alert"]').forEach(button => {
+    button.classList.toggle("hidden", !canManage);
+  });
+  $("#nav-server-count").textContent = state.overview?.total_servers || 0;
   $("#nav-alert-count").textContent = state.alerts.filter(a => a.status === "open").length;
   $("#last-updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
 }
 
 async function loadData(quiet = false) {
-  if (!adminToken) return;
+  if (!isAuthenticated) return;
   try {
-    const [overview, alerts, settings, series] = await Promise.all([
-      api("/api/overview"), api("/api/alerts?status=all"), api("/api/settings"), api(`/api/metrics?range=${state.range}`),
+    const [overview, alerts, settings, series, serverPage, users] = await Promise.all([
+      api("/api/overview"),
+      api("/api/alerts?status=all"),
+      api("/api/settings"),
+      api("/api/metrics?range=" + encodeURIComponent(state.range)),
+      api("/api/servers?limit=" + state.serverLimit + "&offset=" + state.serverOffset + "&q=" + encodeURIComponent(state.serverQuery)),
+      currentUser?.role === "owner"
+        ? api("/api/users?limit=" + state.userLimit + "&offset=" + state.userOffset + "&q=" + encodeURIComponent(state.userQuery))
+        : Promise.resolve({ items: [], total: 0, offset: 0 })
     ]);
     if (hasLoaded) {
       const prior = new Set(state.alerts.filter(alert => alert.status === "open").map(alert => alert.id));
       alerts.filter(alert => alert.status === "open" && !prior.has(alert.id)).forEach(alert => toast(`New ${alert.metric} alert · ${alert.server_name} at ${fmt(alert.value)}`));
     }
-    state.overview = overview; state.servers = overview.servers; state.alerts = alerts; state.settings = settings; state.series = series;
+    state.overview = overview;
+    state.servers = serverPage.items;
+    state.serverTotal = serverPage.total;
+    state.serverOffset = serverPage.offset;
+    state.alerts = alerts; state.settings = settings; state.series = series;
+    state.users = users.items;
+    state.userTotal = users.total;
     hasLoaded = true;
     render();
   } catch (error) {
@@ -221,6 +293,7 @@ async function handleServerSubmit(event) {
       $("#server-dialog").close(); toast("Server details updated");
     } else {
       state.enrollment = await api("/api/servers", { method: "POST", body: JSON.stringify(payload) });
+      state.serverOffset = Math.floor(state.serverTotal / state.serverLimit) * state.serverLimit;
       $("#server-dialog").close();
       $("#token-server-id").textContent = state.enrollment.id;
       $("#agent-token").textContent = state.enrollment.agent_token;
@@ -242,7 +315,12 @@ async function handleClick(event) {
   if (action.dataset.action === "delete-server") {
     const server = state.servers.find(s => s.id === action.dataset.id);
     if (server && confirm(`Remove ${server.name} and its stored metrics and alerts?`)) {
-      try { await api(`/api/servers/${server.id}`, { method: "DELETE" }); toast("Server and associated history removed"); await loadData(true); }
+      try {
+        await api(`/api/servers/${server.id}`, { method: "DELETE" });
+        if (state.servers.length === 1 && state.serverOffset > 0) state.serverOffset = Math.max(0, state.serverOffset - state.serverLimit);
+        toast("Server and associated history removed");
+        await loadData(true);
+      }
       catch (error) { toast(error.message, true); }
     }
   }
@@ -250,6 +328,58 @@ async function handleClick(event) {
     try { await api(`/api/alerts/${action.dataset.id}/ack`, { method: "POST" }); toast("Alert acknowledged"); await loadData(true); }
     catch (error) { toast(error.message, true); }
   }
+  if (action.dataset.action === "toggle-user") {
+    const user = state.users.find(item => item.id === action.dataset.userId);
+    const active = action.dataset.active !== "true";
+    if (!user || (!active && !confirm(`Disable ${user.email}? Their existing sessions will be revoked.`))) return;
+    try {
+      await api(`/api/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ active }) });
+      toast(active ? "Workspace account enabled" : "Workspace account disabled");
+      await loadData(true);
+    } catch (error) { toast(error.message, true); }
+  }
+  if (action.dataset.action === "reset-user-password") {
+    const user = state.users.find(item => item.id === action.dataset.userId);
+    if (!user) return;
+    const password = prompt(`Set a new password for ${user.email} (at least 14 characters):`);
+    if (password === null) return;
+    try {
+      await api(`/api/users/${user.id}/password`, { method: "POST", body: JSON.stringify({ password }) });
+      toast("Password updated and existing sessions revoked");
+    } catch (error) { toast(error.message, true); }
+  }
+  if (action.dataset.action === "remove-user") {
+    const user = state.users.find(item => item.id === action.dataset.userId);
+    if (!user || !confirm(`Permanently remove ${user.email} from this workspace?`)) return;
+    try {
+      await api(`/api/users/${user.id}`, { method: "DELETE" });
+      toast("Workspace account removed");
+      await loadData(true);
+    } catch (error) { toast(error.message, true); }
+  }
+}
+
+async function addWorkspaceUser(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const input = Object.fromEntries(new FormData(form).entries());
+  try {
+    await api("/api/users", { method: "POST", body: JSON.stringify(input) });
+    form.reset();
+    toast("Workspace account created");
+    await loadData(true);
+  } catch (error) { toast(error.message, true); }
+}
+
+async function changePassword(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = Object.fromEntries(new FormData(form).entries());
+  try {
+    await api("/api/auth/password", { method: "POST", body: JSON.stringify(values) });
+    form.reset();
+    toast("Password changed; other sessions were signed out");
+  } catch (error) { toast(error.message, true); }
 }
 
 async function saveThresholds(event) {
@@ -287,53 +417,164 @@ function updateClock() {
 
 async function handleAdminLogin(event) {
   event.preventDefault();
-  const input = $("#admin-token");
+  const emailInput = $("#login-email");
+  const passwordInput = $("#login-password");
   const error = $("#admin-login-error");
-  const token = input.value.trim();
-  if (!token) {
-    error.textContent = "Enter the administrator token from the PulseOps server configuration.";
-    return;
-  }
-
-  adminToken = token;
   try {
-    await api("/api/settings");
+    const result = await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: emailInput.value.trim(), password: passwordInput.value })
+    });
+    currentUser = result.user;
+    isAuthenticated = true;
     $("#admin-login-dialog").close();
     error.textContent = "";
-    input.value = "";
+    passwordInput.value = "";
+    $("#user-email").textContent = currentUser.email;
+    $("#user-role").textContent = currentUser.role;
     await loadData();
+    scheduleAutoRefresh();
+    void listenForEvents();
   } catch (loginError) {
-    adminToken = "";
+    isAuthenticated = false;
     error.textContent = loginError.message;
-    input.focus();
+    passwordInput.focus();
   }
 }
 
-function signOut() {
-  adminToken = "";
+async function signOut() {
+  eventStreamAbort?.abort();
+  clearTimeout(eventReconnectTimer);
+  clearTimeout(eventRefreshTimer);
+  clearTimeout(autoRefreshTimer);
+  isAuthenticated = false;
+  await api("/api/auth/logout", { method: "POST" }).catch(() => undefined);
   window.location.reload();
+}
+
+function scheduleAutoRefresh() {
+  clearTimeout(autoRefreshTimer);
+  if (!isAuthenticated) return;
+  autoRefreshTimer = setTimeout(async () => {
+    await loadData(true);
+    scheduleAutoRefresh();
+  }, 30000 + Math.random() * 5000);
+}
+
+async function listenForEvents() {
+  eventStreamAbort?.abort();
+  if (!isAuthenticated) return;
+  const controller = new AbortController();
+  eventStreamAbort = controller;
+  try {
+    const response = await fetch("/api/events", {
+      credentials: "same-origin",
+      signal: controller.signal
+    });
+    if (response.status === 401) {
+      signOut();
+      return;
+    }
+    if (!response.ok || !response.body) throw new Error("Live updates are temporarily unavailable.");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (!controller.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (frame.startsWith("event: refresh")) {
+          clearTimeout(eventRefreshTimer);
+          eventRefreshTimer = setTimeout(() => loadData(true), 1200 + Math.random() * 1800);
+        }
+        if (frame.startsWith("event: shutdown")) break;
+      }
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) console.warn("PulseOps live update stream disconnected", error);
+  } finally {
+    if (isAuthenticated && !controller.signal.aborted) {
+      eventReconnectTimer = setTimeout(() => void listenForEvents(), 5000 + Math.random() * 10000);
+    }
+  }
 }
 
 document.addEventListener("click", handleClick);
 $("#server-form").addEventListener("submit", handleServerSubmit);
 $("#threshold-form").addEventListener("submit", saveThresholds);
-$("#server-search").addEventListener("input", renderServers);
+$("#user-form").addEventListener("submit", addWorkspaceUser);
+$("#password-form").addEventListener("submit", changePassword);
+let serverSearchTimer;
+$("#server-search").addEventListener("input", event => {
+  clearTimeout(serverSearchTimer);
+  state.serverQuery = event.currentTarget.value.trim();
+  state.serverOffset = 0;
+  serverSearchTimer = setTimeout(() => loadData(true), 300);
+});
+let userSearchTimer;
+$("#user-search").addEventListener("input", event => {
+  clearTimeout(userSearchTimer);
+  state.userQuery = event.currentTarget.value.trim();
+  state.userOffset = 0;
+  userSearchTimer = setTimeout(() => loadData(true), 300);
+});
+$("#server-prev").addEventListener("click", () => {
+  state.serverOffset = Math.max(0, state.serverOffset - state.serverLimit);
+  loadData(true);
+});
+$("#server-next").addEventListener("click", () => {
+  if (state.serverOffset + state.serverLimit < state.serverTotal) {
+    state.serverOffset += state.serverLimit;
+    loadData(true);
+  }
+});
+$("#user-prev").addEventListener("click", () => {
+  state.userOffset = Math.max(0, state.userOffset - state.userLimit);
+  void loadData(true);
+});
+$("#user-next").addEventListener("click", () => {
+  if (state.userOffset + state.userLimit < state.userTotal) {
+    state.userOffset += state.userLimit;
+    void loadData(true);
+  }
+});
 $("#alert-filter").addEventListener("change", renderFullAlerts);
 $("#range-select").addEventListener("change", async event => { state.range = event.target.value; await loadData(true); });
 $("#refresh-btn").addEventListener("click", () => loadData());
 $("#ai-generate-btn").addEventListener("click", requestSuggestions);
 $("#admin-login-form").addEventListener("submit", handleAdminLogin);
-$("#logout-btn").addEventListener("click", signOut);
+$("#logout-btn").addEventListener("click", () => void signOut());
 $("#copy-command").addEventListener("click", async () => {
   if (!state.enrollment) return;
-  const command = `pulseops-agent --url ${location.origin} --server-id ${state.enrollment.id} --token ${state.enrollment.agent_token}`;
+  const command = "node dist/agent.js --url " + location.origin + " --server-id " + state.enrollment.id + " --token-file ./.pulseops-agent-token";
   try { await navigator.clipboard.writeText(command); toast("Agent command copied"); }
   catch { toast("Copy unavailable — select and copy the command from the token panel", true); }
 });
 $(".banner-close").addEventListener("click", () => { sessionStorage.setItem("hide-demo", "1"); $("#demo-banner").classList.add("hidden"); });
 $$("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
 
+async function restoreSession() {
+  $("#admin-login-dialog").showModal();
+  try {
+    const result = await api("/api/auth/me");
+    currentUser = result.user;
+    isAuthenticated = true;
+    $("#user-email").textContent = currentUser.email;
+    $("#user-role").textContent = currentUser.role;
+    $("#admin-login-dialog").close();
+    await loadData();
+    scheduleAutoRefresh();
+    void listenForEvents();
+  } catch (error) {
+    if (!String(error.message).includes("Sign in") && !String(error.message).includes("expired")) console.warn("PulseOps session could not be restored", error);
+    $("#login-email").focus();
+  }
+}
+
 updateClock();
-$("#admin-login-dialog").showModal();
+void restoreSession();
 setInterval(updateClock, 1000);
-setInterval(() => loadData(true), 5000);
