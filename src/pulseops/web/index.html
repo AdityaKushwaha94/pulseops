@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f9f6e">
+  <title>PulseOps — Fleet health</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="PulseOps overview">
+        <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 17h7l3-9 6 17 3-8h7"/></svg></span>
+        <span>pulse<span class="brand-light">ops</span></span>
+      </a>
+      <div class="workspace-label">WORKSPACE</div>
+      <nav class="nav-list" aria-label="Main navigation">
+        <button class="nav-item active" data-page="overview"><span class="nav-icon">◫</span> Overview</button>
+        <button class="nav-item" data-page="servers"><span class="nav-icon">▤</span> Servers <span id="nav-server-count" class="nav-count">—</span></button>
+        <button class="nav-item" data-page="alerts"><span class="nav-icon">◉</span> Alerts <span id="nav-alert-count" class="nav-count alert-count">—</span></button>
+        <button class="nav-item" data-page="settings"><span class="nav-icon">⚙</span> Settings</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="system-card"><span class="online-dot"></span><div><strong>All systems operational</strong><small>Central API · v0.1.0</small></div></div>
+        <div class="user-chip"><div class="avatar">PO</div><div><strong>PulseOps Admin</strong><small>Fleet manager</small></div><span class="more">···</span></div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="breadcrumbs"><span>Workspace</span><span class="crumb-sep">/</span><strong id="page-crumb">Overview</strong></div>
+        <div class="top-actions"><span class="live-pill"><i></i> LIVE</span><span id="clock" class="clock"></span><button id="refresh-btn" class="icon-button" title="Refresh data" aria-label="Refresh data">↻</button><div class="avatar top-avatar">PO</div></div>
+      </header>
+
+      <div class="content-wrap">
+        <div id="demo-banner" class="demo-banner hidden"><span class="demo-symbol">✳</span><span><strong>Demo telemetry</strong> — these readings are simulated. Enroll a host agent to monitor a real machine.</span><button class="banner-close" aria-label="Dismiss">×</button></div>
+        <section id="page-overview" class="page active">
+          <div class="page-heading"><div><p class="eyebrow">MONITORING CENTER</p><h1>Fleet overview</h1><p class="subheading">A live view of your infrastructure health.</p></div><div class="heading-actions"><select id="range-select" class="select-control" aria-label="Chart time range"><option value="1h">Last hour</option><option value="6h">Last 6 hours</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option></select><button class="button primary" data-action="add-server"><span>＋</span> Add server</button></div></div>
+          <div id="stat-grid" class="stat-grid"></div>
+          <div class="section-grid charts-grid">
+            <article class="panel chart-panel"><div class="panel-heading"><div><h2>Resource utilization</h2><p>Average usage across monitored machines</p></div><span class="chart-live"><i></i> Updating</span></div><div id="resource-chart" class="chart-wrap"></div><div class="chart-legend"><span><i class="legend-cpu"></i> CPU</span><span><i class="legend-memory"></i> Memory</span><span><i class="legend-disk"></i> Disk</span></div></article>
+            <article class="panel distribution-panel"><div class="panel-heading"><div><h2>Fleet health</h2><p>Current machine status</p></div><button class="text-button" data-page-link="servers">View fleet →</button></div><div id="health-ring" class="health-ring-wrap"></div><div id="health-legend" class="health-legend"></div></article>
+          </div>
+          <div class="section-grid lower-grid">
+            <article class="panel server-panel"><div class="panel-heading"><div><h2>Servers</h2><p>Your monitored machines</p></div><button class="text-button" data-page-link="servers">Manage servers →</button></div><div id="server-table"></div></article>
+            <article class="panel alerts-panel"><div class="panel-heading"><div><h2>Recent alerts</h2><p>Threshold events that need attention</p></div><button class="text-button" data-page-link="alerts">All alerts →</button></div><div id="recent-alerts"></div></article>
+          </div>
+          <footer class="page-footer"><span>PulseOps Central · Metrics refresh every 5 seconds</span><span id="last-updated"></span></footer>
+        </section>
+
+        <section id="page-servers" class="page">
+          <div class="page-heading"><div><p class="eyebrow">INFRASTRUCTURE</p><h1>Server fleet</h1><p class="subheading">Enroll, edit, and manage monitored machines.</p></div><div class="heading-actions"><button class="button primary" data-action="add-server"><span>＋</span> Add server</button></div></div>
+          <div id="server-stat-grid" class="stat-grid compact-stats"></div>
+          <article class="panel table-panel"><div class="table-toolbar"><div class="search-box"><span>⌕</span><input id="server-search" placeholder="Search servers…" aria-label="Search servers"></div><span id="fleet-summary" class="muted-label"></span></div><div id="full-server-table"></div></article>
+          <footer class="page-footer"><span>Agent heartbeat threshold: 30 seconds</span><span>Each enrollment token is shown only once.</span></footer>
+        </section>
+
+        <section id="page-alerts" class="page">
+          <div class="page-heading"><div><p class="eyebrow">EVENTS</p><h1>Alerts</h1><p class="subheading">Investigate threshold breaches across your fleet.</p></div><div class="heading-actions"><select id="alert-filter" class="select-control"><option value="active">Active alerts</option><option value="all">All alerts</option><option value="resolved">Resolved</option></select></div></div>
+          <div id="alert-stat-grid" class="stat-grid compact-stats"></div>
+          <article class="panel table-panel"><div id="full-alert-list"></div></article>
+          <footer class="page-footer"><span>Alerts are generated when an agent reports a metric above its configured threshold.</span></footer>
+        </section>
+
+        <section id="page-settings" class="page">
+          <div class="page-heading"><div><p class="eyebrow">CONFIGURATION</p><h1>Settings</h1><p class="subheading">Tune your monitoring and alert behavior.</p></div></div>
+          <div class="settings-layout"><article class="panel settings-panel"><div class="panel-heading"><div><h2>Alert thresholds</h2><p>Open an alert when a metric exceeds its limit.</p></div><span class="settings-icon">⌁</span></div><form id="threshold-form" class="threshold-form"><label>CPU usage <span><input name="cpu" type="number" min="1" max="100" required> <b>%</b></span></label><label>Memory usage <span><input name="memory" type="number" min="1" max="100" required> <b>%</b></span></label><label>Disk usage <span><input name="disk" type="number" min="1" max="100" required> <b>%</b></span></label><button class="button primary" type="submit">Save thresholds</button><p id="settings-feedback" class="form-feedback"></p></form></article><article class="panel settings-panel"><div class="panel-heading"><div><h2>Agent & data</h2><p>Distributed collector configuration</p></div><span class="settings-icon">⌘</span></div><div class="info-rows"><div><span>Central API</span><strong id="api-address">—</strong></div><div><span>Metric retention</span><strong>30 days</strong></div><div><span>Dashboard refresh</span><strong>5 seconds</strong></div><div><span>Demo telemetry</span><strong id="demo-state">—</strong></div></div><div class="note-box"><strong>Production note</strong><p>Use HTTPS and put the manager interface behind authentication before exposing it outside a trusted network.</p></div></article></div>
+          <footer class="page-footer"><span>Threshold changes apply to new agent readings.</span><span>Configuration is stored centrally.</span></footer>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="server-dialog" class="modal"><form id="server-form" method="dialog"><div class="modal-head"><div><p class="eyebrow">FLEET MANAGEMENT</p><h2 id="server-dialog-title">Add a server</h2><p>Connect a machine to this PulseOps instance.</p></div><button type="button" class="close-button" data-close="server-dialog">×</button></div><div class="form-fields"><label>Display name<input name="name" required minlength="2" maxlength="80" placeholder="Production API 01"></label><label>Hostname<input name="hostname" required minlength="2" maxlength="253" placeholder="api-01.example.com"></label><label>Region<input name="region" required minlength="2" maxlength="80" placeholder="US East"></label></div><p class="modal-hint">Save to create a unique enrollment token for the host agent.</p><div class="modal-actions"><button type="button" class="button secondary" data-close="server-dialog">Cancel</button><button class="button primary" type="submit">Save server</button></div></form></dialog>
+  <dialog id="token-dialog" class="modal token-modal"><div class="modal-head"><div><p class="eyebrow">AGENT ENROLLMENT</p><h2>Server added</h2><p>Copy this token now. It will not be shown again.</p></div><button type="button" class="close-button" data-close="token-dialog">×</button></div><div class="token-block"><small>SERVER ID</small><code id="token-server-id"></code><small>AGENT TOKEN</small><code id="agent-token"></code><button id="copy-command" class="button secondary">Copy install command</button></div><p class="modal-hint">Install PulseOps on the monitored host, then run the command above. Keep the token secret.</p><div class="modal-actions"><button class="button primary" data-close="token-dialog">Done</button></div></dialog>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

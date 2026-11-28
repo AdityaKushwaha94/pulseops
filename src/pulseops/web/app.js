@@ -1,0 +1,276 @@
+const state = { overview: null, servers: [], alerts: [], settings: null, series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
+let hasLoaded = false;
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const fmt = (value, digits = 0) => `${Number(value || 0).toFixed(digits)}%`;
+const ago = (timestamp) => {
+  if (!timestamp) return "Never seen";
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(timestamp).getTime()) / 1000));
+  return seconds < 60 ? `${seconds}s ago` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ago` : `${Math.floor(seconds / 3600)}h ago`;
+};
+const safe = (text) => String(text ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try { const body = await response.json(); message = body.detail || message; } catch { /* non-JSON error body */ }
+    throw new Error(message);
+  }
+  return response.status === 204 ? null : response.json();
+}
+
+function toast(message, error = false) {
+  const node = document.createElement("div");
+  node.className = `toast${error ? " error" : ""}`;
+  node.textContent = message;
+  $("#toast-region").append(node);
+  setTimeout(() => node.remove(), 3300);
+}
+
+function statusOf(server) {
+  if (!server.enabled || !server.last_seen || Date.now() - new Date(server.last_seen).getTime() > 30000) return "offline";
+  const m = server.metrics || {};
+  return Math.max(m.cpu || 0, m.memory || 0, m.disk || 0) >= 85 ? "warning" : "online";
+}
+
+function statusBadge(status) {
+  return `<span class="status-badge status-${status}">${status[0].toUpperCase()}${status.slice(1)}</span>`;
+}
+
+function metricCell(value) {
+  const level = value >= 85 ? "high" : value >= 70 ? "medium" : "";
+  return `<div class="metric-inline"><span>${fmt(value)}</span><span class="metric-mini ${level}"><i style="width:${Math.min(100, Math.max(0, value || 0))}%"></i></span></div>`;
+}
+
+function serverRow(server, actions = false) {
+  const status = statusOf(server);
+  const m = server.metrics || {};
+  const icon = server.is_demo ? "◉" : "▤";
+  return `<tr>
+    <td><div class="machine-cell"><span class="machine-icon">${icon}</span><span><strong>${safe(server.name)}</strong><small>${safe(server.hostname)}</small></span></div></td>
+    <td>${safe(server.region)}</td><td>${statusBadge(status)}</td>
+    <td>${metricCell(m.cpu)}</td><td>${metricCell(m.memory)}</td><td>${metricCell(m.disk)}</td>
+    <td>${safe(ago(server.last_seen))}</td>
+    ${actions ? `<td><div class="row-actions"><button class="small-action" data-action="edit-server" data-id="${safe(server.id)}">Edit</button><button class="small-action danger" data-action="delete-server" data-id="${safe(server.id)}">Remove</button></div></td>` : ""}
+  </tr>`;
+}
+
+function tableMarkup(servers, actions = false) {
+  if (!servers.length) return `<div class="empty-state"><div class="empty-icon">⌁</div>No servers match this view. Add a server to get started.</div>`;
+  return `<div class="table-wrap"><table class="${actions ? "full-table" : ""}"><thead><tr><th>MACHINE</th><th>REGION</th><th>STATUS</th><th>CPU</th><th>MEMORY</th><th>DISK</th><th>LAST SEEN</th>${actions ? "<th></th>" : ""}</tr></thead><tbody>${servers.map(s => serverRow(s, actions)).join("")}</tbody></table></div>`;
+}
+
+function statCard(label, value, icon, foot, iconClass = "") {
+  return `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon ${iconClass}">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-foot">${foot}</div></article>`;
+}
+
+function renderStats() {
+  const o = state.overview || { total_servers: 0, online_servers: 0, active_alerts: 0, avg_cpu: 0, avg_memory: 0 };
+  const cards = [
+    statCard("Monitored servers", o.total_servers, "▤", `<span class="stat-trend">${o.online_servers} online</span><span> · ${o.offline_servers} offline</span>`),
+    statCard("Fleet availability", fmt(o.total_servers ? o.online_servers / o.total_servers * 100 : 0, 1), "⌁", `<span>${o.online_servers} of ${o.total_servers} machines responding</span>`),
+    statCard("Average CPU", fmt(o.avg_cpu, 1), "◌", `<span>Across machines reporting</span>`),
+    statCard("Active alerts", o.active_alerts, "◉", `<span>${o.active_alerts ? "Review events needing attention" : "No active threshold breaches"}</span>`, o.active_alerts ? "red" : ""),
+  ];
+  $("#stat-grid").innerHTML = cards.join("");
+  if ($("#server-stat-grid")) {
+    $("#server-stat-grid").innerHTML = [
+      statCard("Total machines", o.total_servers, "▤", `<span>Managed in this workspace</span>`),
+      statCard("Online", o.online_servers, "●", `<span>Heartbeat in the last 30 seconds</span>`),
+      statCard("Offline", o.offline_servers, "○", `<span>Waiting for an agent heartbeat</span>`, o.offline_servers ? "red" : ""),
+      statCard("Average memory", fmt(o.avg_memory, 1), "▥", `<span>Current fleet average</span>`),
+    ].join("");
+  }
+}
+
+function renderHealth() {
+  const counts = { online: 0, warning: 0, offline: 0 };
+  state.servers.forEach(server => counts[statusOf(server)]++);
+  const total = state.servers.length || 1;
+  const angle = counts.online / total * 360;
+  const warningAngle = counts.warning / total * 360;
+  $("#health-ring").innerHTML = `<div class="health-ring" style="--online-angle:${angle}deg;--warning-angle:${warningAngle}deg"><div class="ring-center"><strong>${counts.online + counts.warning}</strong><small>of ${state.servers.length} online</small></div></div>`;
+  $("#health-legend").innerHTML = `<div><i class="health-dot"></i> Healthy <strong>${counts.online}</strong></div><div><i class="health-dot warn"></i> Warning <strong>${counts.warning}</strong></div><div><i class="health-dot off"></i> Offline <strong>${counts.offline}</strong></div>`;
+}
+
+function renderChart() {
+  const grouped = state.series.series || {};
+  const streams = Object.values(grouped).filter(points => points.length);
+  const count = Math.max(2, Math.min(60, ...streams.map(points => points.length)));
+  const keys = ["cpu", "memory", "disk"];
+  const averages = Object.fromEntries(keys.map(key => [key, Array.from({ length: count }, (_, i) => {
+    const values = streams.map(points => {
+      const index = Math.round(i * (points.length - 1) / (count - 1));
+      return Number(points[index]?.[key] || 0);
+    });
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+  })]));
+  const width = 720, height = 190, left = 34, right = 8, top = 10, bottom = 22;
+  const plotW = width - left - right, plotH = height - top - bottom;
+  const pathFor = values => values.map((value, i) => `${i ? "L" : "M"}${(left + i * plotW / (count - 1)).toFixed(1)},${(top + (100 - value) / 100 * plotH).toFixed(1)}`).join(" ");
+  const grid = [0, 25, 50, 75, 100].map(value => {
+    const y = top + (100 - value) / 100 * plotH;
+    return `<line class="chart-grid-line" x1="${left}" y1="${y}" x2="${width - right}" y2="${y}"/><text class="chart-axis" x="0" y="${y + 3}">${value}%</text>`;
+  }).join("");
+  const label = state.range === "1h" ? "60 min ago" : state.range === "6h" ? "6 hours ago" : state.range === "24h" ? "24 hours ago" : "7 days ago";
+  $("#resource-chart").innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="CPU, memory and disk utilization history"><g>${grid}</g><path class="chart-line line-cpu" d="${pathFor(averages.cpu)}"/><path class="chart-line line-memory" d="${pathFor(averages.memory)}"/><path class="chart-line line-disk" d="${pathFor(averages.disk)}"/><text class="chart-axis" x="${left}" y="${height - 3}">${label}</text><text class="chart-axis" x="${width - 45}" y="${height - 3}">Now</text></svg>`;
+}
+
+function renderRecentAlerts() {
+  const active = state.alerts.filter(alert => alert.status === "open" || alert.status === "acknowledged").slice(0, 5);
+  $("#recent-alerts").innerHTML = active.length ? active.map(alert => `<div class="alert-item"><span class="alert-icon ${alert.severity === "warning" ? "warning" : ""}">${alert.severity === "critical" ? "!" : "△"}</span><span class="alert-copy"><strong>${safe(alert.server_name)} · ${safe(alert.metric)} high</strong><small>${safe(ago(alert.created_at))} · ${safe(alert.status)}</small></span><span class="alert-value">${fmt(alert.value)}</span></div>`).join("") : `<div class="empty-state"><div class="empty-icon">✓</div>All clear. No active alerts.</div>`;
+}
+
+function renderFullAlerts() {
+  const filter = $("#alert-filter")?.value || "active";
+  const selected = filter === "all" ? state.alerts : state.alerts.filter(a => filter === "resolved" ? a.status === "resolved" : a.status !== "resolved");
+  $("#alert-stat-grid").innerHTML = [
+    statCard("Active", state.alerts.filter(a => a.status === "open").length, "◉", `<span>Awaiting acknowledgement</span>`, "red"),
+    statCard("Acknowledged", state.alerts.filter(a => a.status === "acknowledged").length, "✓", `<span>Being investigated</span>`),
+    statCard("Resolved", state.alerts.filter(a => a.status === "resolved").length, "⌁", `<span>Returned below threshold</span>`),
+    statCard("Total events", state.alerts.length, "◷", `<span>Stored alert history</span>`),
+  ].join("");
+  if (!selected.length) {
+    $("#full-alert-list").innerHTML = `<div class="empty-state"><div class="empty-icon">✓</div>No alerts in this view.</div>`;
+    return;
+  }
+  $("#full-alert-list").innerHTML = `<div class="table-wrap"><table class="alert-table"><thead><tr><th>EVENT</th><th>SEVERITY</th><th>VALUE</th><th>THRESHOLD</th><th>STATUS</th><th>WHEN</th><th></th></tr></thead><tbody>${selected.map(alert => `<tr><td><div class="machine-cell"><span class="alert-icon ${alert.severity === "warning" ? "warning" : ""}">△</span><span class="alert-copy"><strong>${safe(alert.server_name)} · ${safe(alert.metric)} usage</strong><small>${safe(alert.hostname)}</small></span></div></td><td><span class="severity ${safe(alert.severity)}">${safe(alert.severity)}</span></td><td>${fmt(alert.value, 1)}</td><td>${fmt(alert.threshold)}</td><td><span class="alert-status ${safe(alert.status)}">${safe(alert.status)}</span></td><td>${safe(ago(alert.created_at))}</td><td>${alert.status === "open" ? `<button class="small-action" data-action="ack-alert" data-id="${safe(alert.id)}">Acknowledge</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function renderServers() {
+  $("#server-table").innerHTML = tableMarkup(state.servers.slice(0, 5));
+  const query = ($("#server-search")?.value || "").toLowerCase();
+  const filtered = state.servers.filter(server => `${server.name} ${server.hostname} ${server.region}`.toLowerCase().includes(query));
+  $("#full-server-table").innerHTML = tableMarkup(filtered, true);
+  if ($("#fleet-summary")) $("#fleet-summary").textContent = `${filtered.length} of ${state.servers.length} machines`;
+}
+
+function renderSettings() {
+  if (!state.settings) return;
+  const form = $("#threshold-form");
+  for (const [key, value] of Object.entries(state.settings.thresholds)) form.elements[key].value = value;
+  $("#api-address").textContent = location.origin;
+  $("#demo-state").textContent = state.settings.demo_enabled ? "Enabled · simulated" : "Disabled";
+  $("#demo-banner").classList.toggle("hidden", !state.settings.demo_enabled || sessionStorage.getItem("hide-demo") === "1");
+}
+
+function render() {
+  renderStats(); renderServers(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings();
+  $("#nav-server-count").textContent = state.servers.length;
+  $("#nav-alert-count").textContent = state.alerts.filter(a => a.status === "open").length;
+  $("#last-updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+}
+
+async function loadData(quiet = false) {
+  try {
+    const [overview, alerts, settings, series] = await Promise.all([
+      api("/api/overview"), api("/api/alerts?status=all"), api("/api/settings"), api(`/api/metrics?range=${state.range}`),
+    ]);
+    if (hasLoaded) {
+      const prior = new Set(state.alerts.filter(alert => alert.status === "open").map(alert => alert.id));
+      alerts.filter(alert => alert.status === "open" && !prior.has(alert.id)).forEach(alert => toast(`New ${alert.metric} alert · ${alert.server_name} at ${fmt(alert.value)}`));
+    }
+    state.overview = overview; state.servers = overview.servers; state.alerts = alerts; state.settings = settings; state.series = series;
+    hasLoaded = true;
+    render();
+  } catch (error) {
+    if (!quiet) toast(`Could not reach PulseOps API: ${error.message}`, true);
+  }
+}
+
+function switchPage(page) {
+  state.page = page;
+  $$(".page").forEach(section => section.classList.toggle("active", section.id === `page-${page}`));
+  $$(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.page === page));
+  $("#page-crumb").textContent = ({ overview: "Overview", servers: "Servers", alerts: "Alerts", settings: "Settings" })[page] || "Overview";
+}
+
+function openServerForm(server = null) {
+  state.editing = server?.id || null;
+  const form = $("#server-form");
+  form.reset();
+  $("#server-dialog-title").textContent = server ? "Edit server" : "Add a server";
+  if (server) {
+    form.elements.name.value = server.name; form.elements.hostname.value = server.hostname; form.elements.region.value = server.region;
+  }
+  $("#server-dialog").showModal();
+}
+
+async function handleServerSubmit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const payload = { name: form.elements.name.value.trim(), hostname: form.elements.hostname.value.trim(), region: form.elements.region.value.trim() };
+  try {
+    if (state.editing) {
+      await api(`/api/servers/${state.editing}`, { method: "PUT", body: JSON.stringify(payload) });
+      $("#server-dialog").close(); toast("Server details updated");
+    } else {
+      state.enrollment = await api("/api/servers", { method: "POST", body: JSON.stringify(payload) });
+      $("#server-dialog").close();
+      $("#token-server-id").textContent = state.enrollment.id;
+      $("#agent-token").textContent = state.enrollment.agent_token;
+      $("#token-dialog").showModal();
+    }
+    await loadData(true);
+  } catch (error) { toast(error.message, true); }
+}
+
+async function handleClick(event) {
+  const nav = event.target.closest("[data-page]");
+  if (nav) { switchPage(nav.dataset.page); return; }
+  const pageLink = event.target.closest("[data-page-link]");
+  if (pageLink) { switchPage(pageLink.dataset.pageLink); return; }
+  const action = event.target.closest("[data-action]");
+  if (!action) return;
+  if (action.dataset.action === "add-server") { openServerForm(); return; }
+  if (action.dataset.action === "edit-server") { openServerForm(state.servers.find(s => s.id === action.dataset.id)); return; }
+  if (action.dataset.action === "delete-server") {
+    const server = state.servers.find(s => s.id === action.dataset.id);
+    if (server && confirm(`Remove ${server.name} and its stored metrics and alerts?`)) {
+      try { await api(`/api/servers/${server.id}`, { method: "DELETE" }); toast("Server and associated history removed"); await loadData(true); }
+      catch (error) { toast(error.message, true); }
+    }
+  }
+  if (action.dataset.action === "ack-alert") {
+    try { await api(`/api/alerts/${action.dataset.id}/ack`, { method: "POST" }); toast("Alert acknowledged"); await loadData(true); }
+    catch (error) { toast(error.message, true); }
+  }
+}
+
+async function saveThresholds(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = Object.fromEntries(["cpu", "memory", "disk"].map(key => [key, Number(form.elements[key].value)]));
+  try {
+    await api("/api/settings/thresholds", { method: "PUT", body: JSON.stringify(values) });
+    $("#settings-feedback").textContent = "Thresholds saved successfully.";
+    setTimeout(() => { $("#settings-feedback").textContent = ""; }, 3000);
+    await loadData(true);
+  } catch (error) { toast(error.message, true); }
+}
+
+function updateClock() {
+  $("#clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+document.addEventListener("click", handleClick);
+$("#server-form").addEventListener("submit", handleServerSubmit);
+$("#threshold-form").addEventListener("submit", saveThresholds);
+$("#server-search").addEventListener("input", renderServers);
+$("#alert-filter").addEventListener("change", renderFullAlerts);
+$("#range-select").addEventListener("change", async event => { state.range = event.target.value; await loadData(true); });
+$("#refresh-btn").addEventListener("click", () => loadData());
+$("#copy-command").addEventListener("click", async () => {
+  if (!state.enrollment) return;
+  const command = `pulseops-agent --url ${location.origin} --server-id ${state.enrollment.id} --token ${state.enrollment.agent_token}`;
+  try { await navigator.clipboard.writeText(command); toast("Agent command copied"); }
+  catch { toast("Copy unavailable — select and copy the command from the token panel", true); }
+});
+$(".banner-close").addEventListener("click", () => { sessionStorage.setItem("hide-demo", "1"); $("#demo-banner").classList.add("hidden"); });
+$$("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+
+updateClock();
+loadData();
+setInterval(updateClock, 1000);
+setInterval(() => loadData(true), 5000);
