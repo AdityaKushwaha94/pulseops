@@ -1,116 +1,122 @@
 # PulseOps
 
-PulseOps is a distributed monitoring MVP with one central FastAPI service, lightweight Python agents, and a green management dashboard. It tracks CPU, memory, disk, load, uptime, alert history, and fleet health.
+PulseOps is a distributed host-monitoring service with a TypeScript and Express API, PostgreSQL metric storage, Redis coordination, a lightweight Node.js host agent, and a green browser dashboard.
 
-## Project structure
+## Runtime layout
 
-```text
-pulseops/
-├── .env.example             # Safe configuration template; copy to .env
-├── .gitignore               # Secrets, local environments, databases, and build output
-├── docker-compose.yml
-├── Dockerfile
-├── pyproject.toml
-├── PLAN.md
-└── src/pulseops/
-    ├── agent.py             # Distributed host collector CLI
-    ├── auth.py              # Management API bearer-token authentication
-    ├── config.py            # Environment and .env configuration
-    ├── database.py          # SQLite schema and connection handling
-    ├── models.py            # Validated API request models
-    ├── server.py            # FastAPI app, routes, and lifecycle
-    ├── services/
-    │   ├── ai.py            # On-demand OpenAI fleet advisor
-    │   └── metrics.py       # Metric persistence, thresholds, demo fleet
-    └── web/
-        ├── app.js
-        ├── index.html
-        └── styles.css
-```
+- src/app.ts defines the HTTP API, security middleware, readiness probes, metrics, and static dashboard delivery.
+- src/services/metrics.ts validates and stores agent telemetry and applies alert thresholds transactionally.
+- src/agent.ts collects CPU, memory, disk, load, and uptime metrics on monitored hosts.
+- migrations/ contains ordered SQL schema changes. Metrics are range-partitioned by UTC day and old partitions are removed by the maintenance worker.
+- Redis provides shared rate limits, short-lived dashboard caches, and event fanout across API replicas.
+- src/pulseops/web/ contains the browser UI in plain JavaScript, HTML, and CSS.
 
-## Run locally
+The API is stateless across replicas. Dashboard requests use Redis-backed short-lived caches, and Server-Sent Events distribute alert changes through Redis Pub/Sub. PostgreSQL is the source of truth.
 
-Requires Python 3.10 or newer.
+## Run with Docker Compose
 
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-Copy-Item .env.example .env
-# Generate a unique admin token and set PULSEOPS_ADMIN_TOKEN in .env:
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-pip install -e .
-pulseops-server
-```
+1. Install Docker Compose.
+2. Copy .env.example to .env.
+3. Set POSTGRES_PASSWORD and PULSEOPS_ADMIN_TOKEN. The database password must match in DATABASE_URL; keep it URL-safe or URL-encode it.
+4. Start PulseOps:
 
-Paste the generated value into `PULSEOPS_ADMIN_TOKEN` in `.env`. PulseOps refuses to start unless the administrator token is at least 32 characters. Open <http://127.0.0.1:8000> and enter the token to unlock the dashboard. The browser keeps the token in memory only; refresh or sign out to clear it. The demo fleet is simulated and enabled by default; set `PULSEOPS_DEMO=0` in `.env` to disable it.
+    docker compose up --build
 
-## Connect another machine
+Open http://localhost:8000. Sign in with PULSEOPS_ADMIN_TOKEN. The token is held in browser memory and is cleared on refresh or sign-out.
 
-1. In **Servers → Add server**, enter the machine name, hostname, and region.
-2. Copy its one-time agent token.
-3. Install PulseOps on that machine and run:
+Compose starts PostgreSQL, Redis, a migration job, the API, and a partition-retention worker. Data is stored in named volumes. The demo fleet is off by default. To enable the four simulated hosts locally, set `PULSEOPS_DEMO=1` and run `docker compose --profile demo up --build`; keep it disabled in production.
 
-```powershell
-pip install -e .
-pulseops-agent --url http://PULSEOPS_HOST:8000 --server-id SERVER_ID --token AGENT_TOKEN
-```
+## Run Node locally
 
-Run the agent with a service supervisor so it restarts after reboot. Use an HTTPS URL outside local development. The central service stores only a SHA-256 hash of each agent enrollment token. Agent tokens authorize ingestion only; they cannot access management routes.
+Requires Node.js 22.13 or newer, PostgreSQL 18, and Redis 8.
 
-## AI operations advisor
+    npm ci
+    Copy-Item .env.example .env
+    # Set local DATABASE_URL, MIGRATION_DATABASE_URL, REDIS_URL, and PULSEOPS_ADMIN_TOKEN.
+    npm run build
+    npm run migrate
 
-The advisor is optional and disabled by default. To enable it, set `PULSEOPS_AI_ENABLED=1` and add your OpenAI API key to the ignored `.env` file:
+If migrating an existing SQLite installation, import it now as described below. In one terminal, start the partition worker:
 
-```dotenv
-PULSEOPS_AI_ENABLED=1
-OPENAI_API_KEY=your-key-here
-OPENAI_MODEL=gpt-6.2-astra
-OPENAI_TIMEOUT_SECONDS=20
-```
+    npm run maintain
 
-Restart PulseOps, then click **Generate suggestions** in the dashboard. The request is on demand; it is never sent during the five-second dashboard refresh. PulseOps sends pseudonymous node labels, online/offline state, CPU/memory/disk/load readings, configured thresholds, and aggregated active-alert counts to the OpenAI Responses API. It omits hostnames, server names, server IDs, and agent tokens. Model API usage may incur charges. The UI shows an explanation before the feature is configured.
+In another terminal, start the API:
 
-The advisor returns prioritized suggestions with observed metric evidence and safe diagnostic next steps. Treat its output as operational guidance to review, not an automated action.
+    npm start
+
+The API fails closed if the administrator token is missing or shorter than 32 characters. Generate one with:
+
+    node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+
+## Enroll a monitored host
+
+Add a server in the dashboard and copy its one-time agent token. On the host, install Node.js 22.13 or newer and check out this repository. Build the agent once:
+
+    npm ci
+    npm run build
+
+Save the enrollment token in a file named .pulseops-agent-token beside the checkout. On Linux or macOS, restrict it with chmod 600 .pulseops-agent-token. Then run the command copied from the enrollment dialog:
+
+    node dist/agent.js --url https://PULSEOPS_HOST --server-id SERVER_ID --token-file ./.pulseops-agent-token
+
+The agent samples every 15 seconds by default, uses bounded request timeouts and exponential backoff, and requires HTTPS outside localhost. Use a service manager to restart it after host reboots. Never put enrollment tokens in command arguments, shell history, logs, or source control.
+
+## API contract
+
+- GET /healthz is the liveness probe.
+- GET /readyz checks PostgreSQL and Redis.
+- GET /api/health is a minimal public health response.
+- POST /api/v1/ingest/:serverId accepts a validated agent sample in X-Agent-Token.
+- Management routes under /api require the configured administrator bearer token.
+- GET /api/events streams dashboard refresh signals for alert transitions.
+
+Agent tokens are stored as SHA-256 hashes and authorize ingestion only. Management routes use constant-time bearer-token comparison. AI suggestions are disabled by default and send only pseudonymous, minimized fleet readings to the configured model.
+
+## Import an existing SQLite installation
+
+Stop the old PulseOps API so the SQLite database is no longer changing, then make a backup of `pulseops.db` and keep it until the import is verified. After the new PostgreSQL schema is migrated, import the SQLite file once and before starting the API:
+
+    npm run import:sqlite -- .\\pulseops.db
+
+The importer opens SQLite read-only and transfers servers, metric history, alerts, and thresholds in one PostgreSQL transaction. It only imports into a PostgreSQL database with no existing servers, metrics, or alerts; this prevents accidental merges into a live fleet. It records a hashed source key so rerunning the same import is skipped. SQLite's older schema did not record the exact time a resolved alert recovered, so imported resolved alerts keep `resolved_at` empty.
+
+## Data and retention
+
+Metric rows use UTC timestamps in daily PostgreSQL partitions. A dedicated maintenance process creates future partitions and drops daily partitions older than 31 days. Keep PostgreSQL backups and point-in-time recovery enabled in production. Changing the default retention requires a reviewed migration and a storage-capacity plan.
+
+Database queries use parameter binding, a bounded pool, request/query timeouts, and indexes that match the fleet and time-range access paths. For deployments with many API replicas, connect through a managed PostgreSQL pooler and size total connections against the database plan.
+
+## Production deployment
+
+The local Compose file is a single-host starting point. A production deployment should use:
+
+- at least three stateless API replicas behind a TLS-terminating load balancer;
+- a highly available managed PostgreSQL deployment with backups and point-in-time recovery;
+- a highly available Redis deployment for shared rate limits, cache, and event fanout;
+- a separate single logical maintenance worker (the database advisory lock prevents duplicate partition jobs);
+- a trusted proxy configuration, secret manager, and alerting on readiness, database saturation, Redis failures, ingestion latency, and dropped agent samples.
+
+This repository sets a target of 5,000 simultaneous dashboard users. That capacity is not certified by the local Compose setup: run the load profile under ops/load/ against production-sized API, Redis, and PostgreSQL resources before serving users. The current administrator credential is one shared token; individual user accounts, tenant isolation, roles, and audit history are still required before exposing the manager to a broad customer base.
+
+The dashboard profile starts 5,000 users, requests all dashboard APIs every 25–35 seconds, and gates on p95 below 500 ms and less than 1% failed requests. The event-stream profile separately holds 5,000 authenticated SSE connections. Run the two profiles against staging, then repeat with both traffic types active using a distributed load generator. Keep the load generator outside the PulseOps hosts and record its CPU/network usage with each result.
 
 ## Configuration
 
-Copy `.env.example` to `.env`; `.gitignore` excludes `.env` and other local secrets while keeping the example template tracked.
+| Variable | Purpose |
+| --- | --- |
+| DATABASE_URL | PostgreSQL connection string used by the API |
+| MIGRATION_DATABASE_URL | Direct PostgreSQL connection used by migration and maintenance jobs |
+| REDIS_URL | Shared Redis connection string |
+| DB_POOL_MAX | Maximum PostgreSQL connections per API process |
+| DB_SSL | Require verified TLS for PostgreSQL connections |
+| TRUST_PROXY | Trust one reverse proxy hop for client IP handling |
+| PULSEOPS_ADMIN_TOKEN | Required administrator bearer token, at least 32 characters |
+| PULSEOPS_DEMO | Enable simulated demo machines; disabled by default |
+| PULSEOPS_AI_ENABLED | Enable the on-demand AI advisor |
+| OPENAI_API_KEY | Secret for the optional AI advisor |
+| OPENAI_MODEL | Model used for fleet suggestions |
+| OPENAI_TIMEOUT_SECONDS | Maximum wait for an advisor request |
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `PULSEOPS_HOST` | `0.0.0.0` | API bind address |
-| `PULSEOPS_PORT` | `8000` | API port |
-| `PULSEOPS_DB` | `./pulseops.db` | SQLite database path |
-| `PULSEOPS_DEMO` | `1` | Seed and simulate demo machines |
-| `PULSEOPS_ADMIN_TOKEN` | required | At least 32 characters; protects every management API route |
-| `PULSEOPS_AI_ENABLED` | `0` | Explicitly enable the AI advisor |
-| `OPENAI_API_KEY` | empty | API credential; keep it in `.env` or a secret manager |
-| `OPENAI_MODEL` | `gpt-6.2-astra` | Model used for on-demand fleet suggestions |
-| `OPENAI_TIMEOUT_SECONDS` | `20` | Maximum wait for an advisor request |
+## Delivery plan
 
-## Architecture
-
-```text
- monitored hosts                         central PulseOps service
- ┌────────────────────┐   HTTPS/JSON     ┌───────────────────────────┐
- │ PulseOps Python     │ ───────────────▶ │ FastAPI API + SQLite      │
- │ agent (psutil)      │                  │ metrics, alerts, AI route │
- └────────────────────┘                  └─────────────┬─────────────┘
-                                                       │ HTTP polling
-                                            ┌──────────▼──────────────┐
-                                            │ Green browser dashboard │
-                                            └─────────────────────────┘
-```
-
-## Docker
-
-```powershell
-Copy-Item .env.example .env
-docker compose up --build
-```
-
-The SQLite database is stored in the named `pulseops-data` volume. Compose reads optional values from `.env`; AI stays off unless explicitly enabled.
-
-## Security model
-
-The browser dashboard and all fleet-management APIs require the configured administrator bearer token. The public health endpoint exposes only service status; agent ingestion uses a separate per-host token. The current deployment supports one shared administrator token rather than individual user accounts. Keep it in a secret manager, rotate it when an administrator leaves, and terminate TLS at a trusted reverse proxy before exposing the service. Never send the administrator token or agent tokens over plain HTTP on an untrusted network. AI remains opt-in and uses the same protected management API.
+See PLAN.md for the review sequence toward the 5,000-concurrent-user target and the checks still needed before production.

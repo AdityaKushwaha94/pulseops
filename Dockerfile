@@ -1,8 +1,21 @@
-FROM python:3.12-slim
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
-COPY pyproject.toml README.md ./
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json ./
+COPY scripts ./scripts
+COPY migrations ./migrations
 COPY src ./src
-RUN pip install --no-cache-dir .
-ENV PULSEOPS_DB=/data/pulseops.db
+RUN npm run build
+RUN npm prune --omit=dev
+
+FROM node:26-bookworm-slim AS runtime
+ENV NODE_ENV=production PORT=8000
+WORKDIR /app
+COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/dist ./dist
+COPY --from=build --chown=node:node /app/migrations ./migrations
+USER node
 EXPOSE 8000
-CMD ["pulseops-server"]
+CMD ["node", "dist/server.js"]

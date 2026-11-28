@@ -1,21 +1,108 @@
 services:
-  pulseops:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pulseops}
+      POSTGRES_USER: ${POSTGRES_USER:-pulseops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      TZ: UTC
+    command: ["postgres", "-c", "max_connections=150"]
+    volumes:
+      - pulseops-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - pulseops-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: .
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-pulseops}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulseops}
+      MIGRATION_DATABASE_URL: postgres://${POSTGRES_USER:-pulseops}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulseops}
+      DB_SSL: "0"
+    command: ["node", "dist/migrate.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
     build: .
     restart: unless-stopped
     ports:
-      - "${PULSEOPS_PORT:-8000}:8000"
+      - "8000:8000"
     environment:
-      PULSEOPS_HOST: 0.0.0.0
-      PULSEOPS_PORT: 8000
-      PULSEOPS_DB: /data/pulseops.db
-      PULSEOPS_DEMO: ${PULSEOPS_DEMO:-1}
-      PULSEOPS_ADMIN_TOKEN: ${PULSEOPS_ADMIN_TOKEN:?Set PULSEOPS_ADMIN_TOKEN in .env before starting PulseOps}
+      NODE_ENV: production
+      PORT: "8000"
+      DATABASE_URL: postgres://${POSTGRES_USER:-pulseops}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulseops}
+      REDIS_URL: redis://redis:6379
+      DB_POOL_MAX: ${DB_POOL_MAX:-20}
+      DB_SSL: "0"
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      PULSEOPS_ADMIN_TOKEN: ${PULSEOPS_ADMIN_TOKEN:?Set PULSEOPS_ADMIN_TOKEN in .env}
+      PULSEOPS_DEMO: ${PULSEOPS_DEMO:-0}
       PULSEOPS_AI_ENABLED: ${PULSEOPS_AI_ENABLED:-0}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.2-astra}
       OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-20}
-    volumes:
-      - pulseops-data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+  maintenance:
+    build: .
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-pulseops}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulseops}
+      MIGRATION_DATABASE_URL: postgres://${POSTGRES_USER:-pulseops}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulseops}
+      DB_SSL: "0"
+    command: ["node", "dist/maintenance.js"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  demo:
+    build: .
+    profiles: ["demo"]
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-pulseops}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pulseops}
+      REDIS_URL: redis://redis:6379
+      DB_SSL: "0"
+      PULSEOPS_DEMO: ${PULSEOPS_DEMO:-0}
+    command: ["node", "dist/demo.js"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
 
 volumes:
-  pulseops-data:
+  pulseops-postgres:
+  pulseops-redis:

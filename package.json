@@ -1,0 +1,43 @@
+{
+  "name": "pulseops",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && node scripts/copy-assets.mjs",
+    "config:check": "node scripts/check-compose.mjs",
+    "start": "node dist/server.js",
+    "migrate": "node dist/migrate.js",
+    "import:sqlite": "node dist/import-sqlite.js",
+    "maintain": "node dist/maintenance.js",
+    "agent": "node dist/agent.js"
+  },
+  "dependencies": {
+    "@prometheus-io/client": "^0.16.1",
+    "compression": "^1.8.1",
+    "dotenv": "^17.2.2",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "openai": "^7.65.0",
+    "pg": "^8.16.3",
+    "pino": "^9.9.0",
+    "pino-http": "^10.5.0",
+    "redis": "^5.8.3",
+    "systeminformation": "^5.27.11",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.8.1",
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.18.6",
+    "@types/pg": "^8.15.5",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "yaml": "^2.9.1"
+  }
+}
