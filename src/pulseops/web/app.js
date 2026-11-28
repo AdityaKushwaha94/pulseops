@@ -1,6 +1,10 @@
-const state = { overview: null, servers: [], alerts: [], settings: null, series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
+const state = { overview: null, servers: [], serverTotal: 0, serverOffset: 0, serverLimit: 50, serverQuery: "", alerts: [], settings: null, series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
 let hasLoaded = false;
 let adminToken = "";
+let eventStreamAbort = null;
+let eventReconnectTimer = null;
+let eventRefreshTimer = null;
+let autoRefreshTimer = null;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const fmt = (value, digits = 0) => `${Number(value || 0).toFixed(digits)}%`;
@@ -93,6 +97,18 @@ function renderStats() {
 }
 
 function renderHealth() {
+  const overview = state.overview;
+  if (overview) {
+    const total = Number(overview.total_servers || 0);
+    const online = Number(overview.online_servers || 0);
+    const warning = Math.min(online, Number(overview.warning_servers || 0));
+    const offline = Math.max(0, total - online);
+    const angle = total ? online / total * 360 : 0;
+    const warningAngle = total ? warning / total * 360 : 0;
+    $("#health-ring").innerHTML = '<div class="health-ring" style="--online-angle:' + angle + 'deg;--warning-angle:' + warningAngle + 'deg"><div class="ring-center"><strong>' + online + '</strong><small>of ' + total + ' online</small></div></div>';
+    $("#health-legend").innerHTML = '<div><i class="health-dot"></i> Healthy <strong>' + (online - warning) + '</strong></div><div><i class="health-dot warn"></i> Warning <strong>' + warning + '</strong></div><div><i class="health-dot off"></i> Offline <strong>' + offline + '</strong></div>';
+    return;
+  }
   const counts = { online: 0, warning: 0, offline: 0 };
   state.servers.forEach(server => counts[statusOf(server)]++);
   const total = state.servers.length || 1;
@@ -154,11 +170,23 @@ function renderServers() {
   if ($("#fleet-summary")) $("#fleet-summary").textContent = `${filtered.length} of ${state.servers.length} machines`;
 }
 
+function renderServerPages() {
+  const overviewServers = state.overview?.servers || [];
+  $("#server-table").innerHTML = tableMarkup(overviewServers.slice(0, 5));
+  $("#full-server-table").innerHTML = tableMarkup(state.servers, true);
+  const start = state.serverTotal === 0 ? 0 : state.serverOffset + 1;
+  const end = Math.min(state.serverOffset + state.servers.length, state.serverTotal);
+  $("#fleet-summary").textContent = start + "–" + end + " of " + state.serverTotal + " machines";
+  $("#server-prev").disabled = state.serverOffset <= 0;
+  $("#server-next").disabled = state.serverOffset + state.serverLimit >= state.serverTotal;
+}
+
 function renderSettings() {
   if (!state.settings) return;
   const form = $("#threshold-form");
   for (const [key, value] of Object.entries(state.settings.thresholds)) form.elements[key].value = value;
   $("#api-address").textContent = location.origin;
+  $("#refresh-interval").textContent = String(state.settings.refresh_seconds) + " seconds";
   $("#demo-state").textContent = state.settings.demo_enabled ? "Enabled · simulated" : "Disabled";
   $("#demo-banner").classList.toggle("hidden", !state.settings.demo_enabled || sessionStorage.getItem("hide-demo") === "1");
   const aiEnabled = Boolean(state.settings.ai_enabled);
@@ -169,8 +197,8 @@ function renderSettings() {
 }
 
 function render() {
-  renderStats(); renderServers(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings();
-  $("#nav-server-count").textContent = state.servers.length;
+  renderStats(); renderServerPages(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings();
+  $("#nav-server-count").textContent = state.overview?.total_servers || 0;
   $("#nav-alert-count").textContent = state.alerts.filter(a => a.status === "open").length;
   $("#last-updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
 }
@@ -178,14 +206,22 @@ function render() {
 async function loadData(quiet = false) {
   if (!adminToken) return;
   try {
-    const [overview, alerts, settings, series] = await Promise.all([
-      api("/api/overview"), api("/api/alerts?status=all"), api("/api/settings"), api(`/api/metrics?range=${state.range}`),
+    const [overview, alerts, settings, series, serverPage] = await Promise.all([
+      api("/api/overview"),
+      api("/api/alerts?status=all"),
+      api("/api/settings"),
+      api("/api/metrics?range=" + encodeURIComponent(state.range)),
+      api("/api/servers?limit=" + state.serverLimit + "&offset=" + state.serverOffset + "&q=" + encodeURIComponent(state.serverQuery)),
     ]);
     if (hasLoaded) {
       const prior = new Set(state.alerts.filter(alert => alert.status === "open").map(alert => alert.id));
       alerts.filter(alert => alert.status === "open" && !prior.has(alert.id)).forEach(alert => toast(`New ${alert.metric} alert · ${alert.server_name} at ${fmt(alert.value)}`));
     }
-    state.overview = overview; state.servers = overview.servers; state.alerts = alerts; state.settings = settings; state.series = series;
+    state.overview = overview;
+    state.servers = serverPage.items;
+    state.serverTotal = serverPage.total;
+    state.serverOffset = serverPage.offset;
+    state.alerts = alerts; state.settings = settings; state.series = series;
     hasLoaded = true;
     render();
   } catch (error) {
@@ -221,6 +257,7 @@ async function handleServerSubmit(event) {
       $("#server-dialog").close(); toast("Server details updated");
     } else {
       state.enrollment = await api("/api/servers", { method: "POST", body: JSON.stringify(payload) });
+      state.serverOffset = Math.floor(state.serverTotal / state.serverLimit) * state.serverLimit;
       $("#server-dialog").close();
       $("#token-server-id").textContent = state.enrollment.id;
       $("#agent-token").textContent = state.enrollment.agent_token;
@@ -242,7 +279,12 @@ async function handleClick(event) {
   if (action.dataset.action === "delete-server") {
     const server = state.servers.find(s => s.id === action.dataset.id);
     if (server && confirm(`Remove ${server.name} and its stored metrics and alerts?`)) {
-      try { await api(`/api/servers/${server.id}`, { method: "DELETE" }); toast("Server and associated history removed"); await loadData(true); }
+      try {
+        await api(`/api/servers/${server.id}`, { method: "DELETE" });
+        if (state.servers.length === 1 && state.serverOffset > 0) state.serverOffset = Math.max(0, state.serverOffset - state.serverLimit);
+        toast("Server and associated history removed");
+        await loadData(true);
+      }
       catch (error) { toast(error.message, true); }
     }
   }
@@ -302,6 +344,8 @@ async function handleAdminLogin(event) {
     error.textContent = "";
     input.value = "";
     await loadData();
+    scheduleAutoRefresh();
+    void listenForEvents();
   } catch (loginError) {
     adminToken = "";
     error.textContent = loginError.message;
@@ -310,14 +354,85 @@ async function handleAdminLogin(event) {
 }
 
 function signOut() {
+  eventStreamAbort?.abort();
+  clearTimeout(eventReconnectTimer);
+  clearTimeout(eventRefreshTimer);
+  clearTimeout(autoRefreshTimer);
   adminToken = "";
   window.location.reload();
+}
+
+function scheduleAutoRefresh() {
+  clearTimeout(autoRefreshTimer);
+  if (!adminToken) return;
+  autoRefreshTimer = setTimeout(async () => {
+    await loadData(true);
+    scheduleAutoRefresh();
+  }, 30000 + Math.random() * 5000);
+}
+
+async function listenForEvents() {
+  eventStreamAbort?.abort();
+  if (!adminToken) return;
+  const controller = new AbortController();
+  eventStreamAbort = controller;
+  try {
+    const response = await fetch("/api/events", {
+      headers: { Authorization: "Bearer " + adminToken },
+      signal: controller.signal
+    });
+    if (response.status === 401) {
+      signOut();
+      return;
+    }
+    if (!response.ok || !response.body) throw new Error("Live updates are temporarily unavailable.");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (!controller.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (frame.startsWith("event: refresh")) {
+          clearTimeout(eventRefreshTimer);
+          eventRefreshTimer = setTimeout(() => loadData(true), 1200 + Math.random() * 1800);
+        }
+        if (frame.startsWith("event: shutdown")) break;
+      }
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) console.warn("PulseOps live update stream disconnected", error);
+  } finally {
+    if (adminToken && !controller.signal.aborted) {
+      eventReconnectTimer = setTimeout(() => void listenForEvents(), 5000 + Math.random() * 10000);
+    }
+  }
 }
 
 document.addEventListener("click", handleClick);
 $("#server-form").addEventListener("submit", handleServerSubmit);
 $("#threshold-form").addEventListener("submit", saveThresholds);
-$("#server-search").addEventListener("input", renderServers);
+let serverSearchTimer;
+$("#server-search").addEventListener("input", event => {
+  clearTimeout(serverSearchTimer);
+  state.serverQuery = event.currentTarget.value.trim();
+  state.serverOffset = 0;
+  serverSearchTimer = setTimeout(() => loadData(true), 300);
+});
+$("#server-prev").addEventListener("click", () => {
+  state.serverOffset = Math.max(0, state.serverOffset - state.serverLimit);
+  loadData(true);
+});
+$("#server-next").addEventListener("click", () => {
+  if (state.serverOffset + state.serverLimit < state.serverTotal) {
+    state.serverOffset += state.serverLimit;
+    loadData(true);
+  }
+});
 $("#alert-filter").addEventListener("change", renderFullAlerts);
 $("#range-select").addEventListener("change", async event => { state.range = event.target.value; await loadData(true); });
 $("#refresh-btn").addEventListener("click", () => loadData());
@@ -326,7 +441,7 @@ $("#admin-login-form").addEventListener("submit", handleAdminLogin);
 $("#logout-btn").addEventListener("click", signOut);
 $("#copy-command").addEventListener("click", async () => {
   if (!state.enrollment) return;
-  const command = `pulseops-agent --url ${location.origin} --server-id ${state.enrollment.id} --token ${state.enrollment.agent_token}`;
+  const command = "node dist/agent.js --url " + location.origin + " --server-id " + state.enrollment.id + " --token-file ./.pulseops-agent-token";
   try { await navigator.clipboard.writeText(command); toast("Agent command copied"); }
   catch { toast("Copy unavailable — select and copy the command from the token panel", true); }
 });
@@ -336,4 +451,3 @@ $$("[data-close]").forEach(button => button.addEventListener("click", () => docu
 updateClock();
 $("#admin-login-dialog").showModal();
 setInterval(updateClock, 1000);
-setInterval(() => loadData(true), 5000);
