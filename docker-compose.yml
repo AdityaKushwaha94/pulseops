@@ -3,10 +3,16 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "${PULSEOPS_PORT:-8000}:8000"
     environment:
+      PULSEOPS_HOST: 0.0.0.0
+      PULSEOPS_PORT: 8000
       PULSEOPS_DB: /data/pulseops.db
-      PULSEOPS_DEMO: "1"
+      PULSEOPS_DEMO: ${PULSEOPS_DEMO:-1}
+      PULSEOPS_AI_ENABLED: ${PULSEOPS_AI_ENABLED:-0}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.2-astra}
+      OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-20}
     volumes:
       - pulseops-data:/data
 

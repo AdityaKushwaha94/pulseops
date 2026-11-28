@@ -11,13 +11,14 @@ Give a small operations team one manageable view of CPU, memory, disk, and host 
 - Python/psutil agent that reports CPU, RAM, disk, load, and uptime on a configurable interval.
 - Green management dashboard with server CRUD, live fleet overview, resource history, alert acknowledgement, and configurable thresholds.
 - In-app alert notifications, five-second refresh, demo fleet, and Docker Compose startup.
+- Optional, on-demand OpenAI operations advisor based on minimized fleet telemetry.
 
 ## Review sequence (four PRs)
 
 1. **Central service and data model** — health endpoint, SQLite schema, server and settings APIs, retention policy.
 2. **Distributed agent ingestion** — per-host enrollment tokens, signed-by-token metric ingestion, agent CLI, offline detection.
 3. **Management UI and alert workflow** — fleet dashboard, add/edit/remove hosts, threshold configuration, alert acknowledgement.
-4. **History and operations packaging** — historical charts, demo simulator, Docker Compose, operator setup guide.
+4. **History, AI advisor, and operations packaging** — historical charts, explicit opt-in LLM suggestions, environment template, Docker Compose, operator setup guide.
 
 ## Definition of done
 
@@ -30,6 +31,7 @@ Give a small operations team one manageable view of CPU, memory, disk, and host 
 ## Follow-up before public production use
 
 - Authenticate dashboard and management APIs; add role-based access controls.
+- Add a shared rate limit and per-user authorization for the paid AI suggestion endpoint.
 - Use TLS, rotate/revoke tokens, and rate-limit agent ingestion.
 - Move to PostgreSQL and a dedicated time-series store when scale requires it.
 - Add external notification channels, alert routing, and agent service installers for each OS.
