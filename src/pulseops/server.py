@@ -15,12 +15,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from openai import OpenAIError
 
 from pulseops.config import AI_ENABLED, DEMO_ENABLED, HOST, OPENAI_API_KEY, OPENAI_MODEL, PORT, WEB_DIR
+from pulseops.config import validate_security_config
+from pulseops.auth import require_admin
 from pulseops.database import connect, init_db, thresholds
 from pulseops.models import MetricInput, ServerInput, ThresholdInput
 from pulseops.services.ai import AIUnavailable, build_fleet_context, generate_suggestions
@@ -34,6 +36,7 @@ _AI_REQUEST_COOLDOWN_SECONDS = 30
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    validate_security_config()
     init_db()
     task = None
     if DEMO_ENABLED:
@@ -62,7 +65,7 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "pulseops-central"}
 
 
-@app.get("/api/servers")
+@app.get("/api/servers", dependencies=[Depends(require_admin)])
 def list_servers() -> list[dict[str, Any]]:
     with connect() as db:
         servers = db.execute("SELECT * FROM servers ORDER BY name COLLATE NOCASE").fetchall()
@@ -77,7 +80,7 @@ def list_servers() -> list[dict[str, Any]]:
         return results
 
 
-@app.post("/api/servers", status_code=201)
+@app.post("/api/servers", status_code=201, dependencies=[Depends(require_admin)])
 def create_server(payload: ServerInput) -> dict[str, Any]:
     server_id = uuid.uuid4().hex[:10]
     token = secrets.token_urlsafe(32)
@@ -89,7 +92,7 @@ def create_server(payload: ServerInput) -> dict[str, Any]:
     return {"id": server_id, **payload.model_dump(), "agent_token": token}
 
 
-@app.put("/api/servers/{server_id}")
+@app.put("/api/servers/{server_id}", dependencies=[Depends(require_admin)])
 def update_server(server_id: str, payload: ServerInput) -> dict[str, Any]:
     with connect() as db:
         cursor = db.execute(
@@ -101,7 +104,7 @@ def update_server(server_id: str, payload: ServerInput) -> dict[str, Any]:
     return {"id": server_id, **payload.model_dump()}
 
 
-@app.delete("/api/servers/{server_id}", status_code=204)
+@app.delete("/api/servers/{server_id}", status_code=204, dependencies=[Depends(require_admin)])
 def delete_server(server_id: str) -> Response:
     with connect() as db:
         cursor = db.execute("DELETE FROM servers WHERE id=?", (server_id,))
@@ -123,7 +126,7 @@ def ingest(server_id: str, payload: MetricInput, x_agent_token: str = Header(def
     return {"status": "accepted"}
 
 
-@app.get("/api/metrics")
+@app.get("/api/metrics", dependencies=[Depends(require_admin)])
 def get_metrics(
     server_id: str | None = None,
     range: str = Query(default="1h", pattern="^(1h|6h|24h|7d)$"),
@@ -141,7 +144,7 @@ def get_metrics(
         return {"series": grouped}
 
 
-@app.get("/api/alerts")
+@app.get("/api/alerts", dependencies=[Depends(require_admin)])
 def list_alerts(status: str = Query(default="active", pattern="^(active|all|resolved)$")) -> list[dict[str, Any]]:
     where = "WHERE a.status IN ('open','acknowledged')" if status == "active" else ("WHERE a.status='resolved'" if status == "resolved" else "")
     with connect() as db:
@@ -152,7 +155,7 @@ def list_alerts(status: str = Query(default="active", pattern="^(active|all|reso
         return [dict(row) for row in rows]
 
 
-@app.post("/api/alerts/{alert_id}/ack")
+@app.post("/api/alerts/{alert_id}/ack", dependencies=[Depends(require_admin)])
 def acknowledge_alert(alert_id: str) -> dict[str, str]:
     with connect() as db:
         cursor = db.execute(
@@ -167,7 +170,7 @@ def acknowledge_alert(alert_id: str) -> dict[str, str]:
     return {"status": "acknowledged"}
 
 
-@app.get("/api/settings")
+@app.get("/api/settings", dependencies=[Depends(require_admin)])
 def get_settings() -> dict[str, Any]:
     with connect() as db:
         return {
@@ -176,7 +179,7 @@ def get_settings() -> dict[str, Any]:
         }
 
 
-@app.put("/api/settings/thresholds")
+@app.put("/api/settings/thresholds", dependencies=[Depends(require_admin)])
 def update_thresholds(payload: ThresholdInput) -> dict[str, Any]:
     with connect() as db:
         for key, value in payload.model_dump().items():
@@ -187,7 +190,7 @@ def update_thresholds(payload: ThresholdInput) -> dict[str, Any]:
     return {"thresholds": payload.model_dump()}
 
 
-@app.post("/api/ai/suggestions")
+@app.post("/api/ai/suggestions", dependencies=[Depends(require_admin)])
 async def ai_suggestions(request: Request) -> dict[str, str]:
     if not AI_ENABLED or not OPENAI_API_KEY:
         raise HTTPException(503, "AI advisor is disabled. Set PULSEOPS_AI_ENABLED=1 and configure OPENAI_API_KEY.")
@@ -212,7 +215,7 @@ async def ai_suggestions(request: Request) -> dict[str, str]:
     return {"model": OPENAI_MODEL, "generated_at": now_iso(), "suggestions": suggestions}
 
 
-@app.get("/api/overview")
+@app.get("/api/overview", dependencies=[Depends(require_admin)])
 def overview() -> dict[str, Any]:
     servers = list_servers()
     metrics = [server["metrics"] for server in servers if server["metrics"]]

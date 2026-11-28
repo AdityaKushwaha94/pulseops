@@ -9,4 +9,8 @@
 .ai-note{font-size:10px;color:var(--green-dark);margin:13px 0 8px}
 .ai-output{min-height:52px;padding:13px 14px;border:1px solid #e6efe8;border-radius:9px;background:#fff;color:#3e5749;font-size:11px;line-height:1.65;white-space:pre-wrap}
 .ai-disclosure{font-size:9px;color:#98a59d;line-height:1.55;margin:9px 0 0}
+.auth-modal{max-width:460px}
+.auth-modal .modal-actions{justify-content:flex-start}
+.auth-error{min-height:14px;margin:8px 0;color:#a33d36;font-size:10px}
+#logout-btn{font-size:10px}
 @media(max-width:760px){.ai-panel .panel-heading{align-items:flex-start;flex-direction:column}.ai-panel .button{width:100%}}

@@ -1,5 +1,6 @@
 const state = { overview: null, servers: [], alerts: [], settings: null, series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
 let hasLoaded = false;
+let adminToken = "";
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const fmt = (value, digits = 0) => `${Number(value || 0).toFixed(digits)}%`;
@@ -11,10 +12,17 @@ const ago = (timestamp) => {
 const safe = (text) => String(text ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
 async function api(path, options = {}) {
-  const response = await fetch(path, { headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
+  const headers = new Headers(options.headers || {});
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (adminToken && path.startsWith("/api/")) headers.set("Authorization", `Bearer ${adminToken}`);
+  const response = await fetch(path, { ...options, headers });
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try { const body = await response.json(); message = body.detail || message; } catch { /* non-JSON error body */ }
+    if (response.status === 401 && adminToken && !$("#admin-login-dialog").open) {
+      adminToken = "";
+      window.location.reload();
+    }
     throw new Error(message);
   }
   return response.status === 204 ? null : response.json();
@@ -168,6 +176,7 @@ function render() {
 }
 
 async function loadData(quiet = false) {
+  if (!adminToken) return;
   try {
     const [overview, alerts, settings, series] = await Promise.all([
       api("/api/overview"), api("/api/alerts?status=all"), api("/api/settings"), api(`/api/metrics?range=${state.range}`),
@@ -276,6 +285,35 @@ function updateClock() {
   $("#clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+async function handleAdminLogin(event) {
+  event.preventDefault();
+  const input = $("#admin-token");
+  const error = $("#admin-login-error");
+  const token = input.value.trim();
+  if (!token) {
+    error.textContent = "Enter the administrator token from the PulseOps server configuration.";
+    return;
+  }
+
+  adminToken = token;
+  try {
+    await api("/api/settings");
+    $("#admin-login-dialog").close();
+    error.textContent = "";
+    input.value = "";
+    await loadData();
+  } catch (loginError) {
+    adminToken = "";
+    error.textContent = loginError.message;
+    input.focus();
+  }
+}
+
+function signOut() {
+  adminToken = "";
+  window.location.reload();
+}
+
 document.addEventListener("click", handleClick);
 $("#server-form").addEventListener("submit", handleServerSubmit);
 $("#threshold-form").addEventListener("submit", saveThresholds);
@@ -284,6 +322,8 @@ $("#alert-filter").addEventListener("change", renderFullAlerts);
 $("#range-select").addEventListener("change", async event => { state.range = event.target.value; await loadData(true); });
 $("#refresh-btn").addEventListener("click", () => loadData());
 $("#ai-generate-btn").addEventListener("click", requestSuggestions);
+$("#admin-login-form").addEventListener("submit", handleAdminLogin);
+$("#logout-btn").addEventListener("click", signOut);
 $("#copy-command").addEventListener("click", async () => {
   if (!state.enrollment) return;
   const command = `pulseops-agent --url ${location.origin} --server-id ${state.enrollment.id} --token ${state.enrollment.agent_token}`;
@@ -294,6 +334,6 @@ $(".banner-close").addEventListener("click", () => { sessionStorage.setItem("hid
 $$("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
 
 updateClock();
-loadData();
+$("#admin-login-dialog").showModal();
 setInterval(updateClock, 1000);
 setInterval(() => loadData(true), 5000);
