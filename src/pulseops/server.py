@@ -99,7 +99,7 @@ def insert_metric(db: sqlite3.Connection, server_id: str, data: dict[str, Any], 
     db.execute("UPDATE servers SET last_seen=? WHERE id=?", (timestamp, server_id))
     limits = thresholds(db)
     for metric, value in (("cpu", data["cpu_percent"]), ("memory", data["memory_percent"]), ("disk", data["disk_percent"])):
-        active = db.execute("SELECT id FROM alerts WHERE server_id=? AND metric=? AND status='open'", (server_id, metric)).fetchone()
+        active = db.execute("SELECT id FROM alerts WHERE server_id=? AND metric=? AND status IN ('open','acknowledged')", (server_id, metric)).fetchone()
         if value >= limits[metric] and not active:
             severity = "critical" if value >= min(99, limits[metric] + 10) else "warning"
             db.execute(
