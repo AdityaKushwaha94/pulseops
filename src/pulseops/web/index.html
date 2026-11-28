@@ -22,7 +22,7 @@
         <button class="nav-item" data-page="settings"><span class="nav-icon">⚙</span> Settings</button>
       </nav>
       <div class="sidebar-bottom">
-        <div class="system-card"><span class="online-dot"></span><div><strong>All systems operational</strong><small>Central API · v0.1.0</small></div></div>
+        <div class="system-card"><span class="online-dot"></span><div><strong>All systems operational</strong><small>Central API · v0.2.0</small></div></div>
         <div class="user-chip"><div class="avatar">PO</div><div><strong>PulseOps Admin</strong><small>Fleet manager</small></div><span class="more">···</span></div>
       </div>
     </aside>
@@ -38,6 +38,15 @@
         <section id="page-overview" class="page active">
           <div class="page-heading"><div><p class="eyebrow">MONITORING CENTER</p><h1>Fleet overview</h1><p class="subheading">A live view of your infrastructure health.</p></div><div class="heading-actions"><select id="range-select" class="select-control" aria-label="Chart time range"><option value="1h">Last hour</option><option value="6h">Last 6 hours</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option></select><button class="button primary" data-action="add-server"><span>＋</span> Add server</button></div></div>
           <div id="stat-grid" class="stat-grid"></div>
+          <article class="panel ai-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">OPTIONAL AI</p><h2>Operations advisor</h2><p>Get prioritized next steps from the current fleet snapshot.</p></div>
+              <button id="ai-generate-btn" class="button primary" disabled>Generate suggestions</button>
+            </div>
+            <p id="ai-config-note" class="ai-note">Enable the advisor in .env to use it.</p>
+            <div id="ai-output" class="ai-output" role="status" aria-live="polite">Suggestions are generated only when you click the button.</div>
+            <p class="ai-disclosure">On request, anonymized resource readings and alert counts are sent to the configured OpenAI model. Hostnames, server names, IDs, and agent tokens are excluded. API usage may incur charges.</p>
+          </article>
           <div class="section-grid charts-grid">
             <article class="panel chart-panel"><div class="panel-heading"><div><h2>Resource utilization</h2><p>Average usage across monitored machines</p></div><span class="chart-live"><i></i> Updating</span></div><div id="resource-chart" class="chart-wrap"></div><div class="chart-legend"><span><i class="legend-cpu"></i> CPU</span><span><i class="legend-memory"></i> Memory</span><span><i class="legend-disk"></i> Disk</span></div></article>
             <article class="panel distribution-panel"><div class="panel-heading"><div><h2>Fleet health</h2><p>Current machine status</p></div><button class="text-button" data-page-link="servers">View fleet →</button></div><div id="health-ring" class="health-ring-wrap"></div><div id="health-legend" class="health-legend"></div></article>

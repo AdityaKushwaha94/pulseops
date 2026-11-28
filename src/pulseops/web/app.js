@@ -153,6 +153,11 @@ function renderSettings() {
   $("#api-address").textContent = location.origin;
   $("#demo-state").textContent = state.settings.demo_enabled ? "Enabled · simulated" : "Disabled";
   $("#demo-banner").classList.toggle("hidden", !state.settings.demo_enabled || sessionStorage.getItem("hide-demo") === "1");
+  const aiEnabled = Boolean(state.settings.ai_enabled);
+  $("#ai-generate-btn").disabled = !aiEnabled;
+  $("#ai-config-note").textContent = aiEnabled
+    ? `Advisor enabled · ${state.settings.ai_model}`
+    : "Advisor is off. Set PULSEOPS_AI_ENABLED=1 and OPENAI_API_KEY in .env, then restart PulseOps.";
 }
 
 function render() {
@@ -250,6 +255,23 @@ async function saveThresholds(event) {
   } catch (error) { toast(error.message, true); }
 }
 
+async function requestSuggestions() {
+  const button = $("#ai-generate-btn");
+  const output = $("#ai-output");
+  button.disabled = true;
+  button.textContent = "Analyzing fleet…";
+  output.textContent = "Reviewing the latest anonymized metrics and active alerts…";
+  try {
+    const result = await api("/api/ai/suggestions", { method: "POST" });
+    output.textContent = result.suggestions;
+  } catch (error) {
+    output.textContent = error.message;
+  } finally {
+    button.textContent = "Generate suggestions";
+    button.disabled = !state.settings?.ai_enabled;
+  }
+}
+
 function updateClock() {
   $("#clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
@@ -261,6 +283,7 @@ $("#server-search").addEventListener("input", renderServers);
 $("#alert-filter").addEventListener("change", renderFullAlerts);
 $("#range-select").addEventListener("change", async event => { state.range = event.target.value; await loadData(true); });
 $("#refresh-btn").addEventListener("click", () => loadData());
+$("#ai-generate-btn").addEventListener("click", requestSuggestions);
 $("#copy-command").addEventListener("click", async () => {
   if (!state.enrollment) return;
   const command = `pulseops-agent --url ${location.origin} --server-id ${state.enrollment.id} --token ${state.enrollment.agent_token}`;
