@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pulseops"
+version = "0.1.0"
+description = "Distributed system monitoring with a central API and lightweight host agents"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.110", "pydantic>=2.6", "uvicorn[standard]>=0.27", "psutil>=5.9"]
+
+[project.scripts]
+pulseops-server = "pulseops.server:run"
+pulseops-agent = "pulseops.agent:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pulseops = ["web/*"]

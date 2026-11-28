@@ -1,0 +1,14 @@
+services:
+  pulseops:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      PULSEOPS_DB: /data/pulseops.db
+      PULSEOPS_DEMO: "1"
+    volumes:
+      - pulseops-data:/data
+
+volumes:
+  pulseops-data:
