@@ -9,6 +9,7 @@ services:
       PULSEOPS_PORT: 8000
       PULSEOPS_DB: /data/pulseops.db
       PULSEOPS_DEMO: ${PULSEOPS_DEMO:-1}
+      PULSEOPS_ADMIN_TOKEN: ${PULSEOPS_ADMIN_TOKEN:?Set PULSEOPS_ADMIN_TOKEN in .env before starting PulseOps}
       PULSEOPS_AI_ENABLED: ${PULSEOPS_AI_ENABLED:-0}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.2-astra}

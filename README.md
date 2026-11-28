@@ -14,6 +14,7 @@ pulseops/
 ├── PLAN.md
 └── src/pulseops/
     ├── agent.py             # Distributed host collector CLI
+    ├── auth.py              # Management API bearer-token authentication
     ├── config.py            # Environment and .env configuration
     ├── database.py          # SQLite schema and connection handling
     ├── models.py            # Validated API request models
@@ -35,11 +36,13 @@ Requires Python 3.10 or newer.
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 Copy-Item .env.example .env
+# Generate a unique admin token and set PULSEOPS_ADMIN_TOKEN in .env:
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 pip install -e .
 pulseops-server
 ```
 
-Open <http://127.0.0.1:8000>. API docs are at <http://127.0.0.1:8000/docs>. The demo fleet is simulated and enabled by default; set `PULSEOPS_DEMO=0` in `.env` to disable it.
+Paste the generated value into `PULSEOPS_ADMIN_TOKEN` in `.env`. PulseOps refuses to start unless the administrator token is at least 32 characters. Open <http://127.0.0.1:8000> and enter the token to unlock the dashboard. The browser keeps the token in memory only; refresh or sign out to clear it. The demo fleet is simulated and enabled by default; set `PULSEOPS_DEMO=0` in `.env` to disable it.
 
 ## Connect another machine
 
@@ -52,7 +55,7 @@ pip install -e .
 pulseops-agent --url http://PULSEOPS_HOST:8000 --server-id SERVER_ID --token AGENT_TOKEN
 ```
 
-Run the agent with a service supervisor so it restarts after reboot. The central service stores only a SHA-256 hash of the enrollment token.
+Run the agent with a service supervisor so it restarts after reboot. Use an HTTPS URL outside local development. The central service stores only a SHA-256 hash of each agent enrollment token. Agent tokens authorize ingestion only; they cannot access management routes.
 
 ## AI operations advisor
 
@@ -79,6 +82,7 @@ Copy `.env.example` to `.env`; `.gitignore` excludes `.env` and other local secr
 | `PULSEOPS_PORT` | `8000` | API port |
 | `PULSEOPS_DB` | `./pulseops.db` | SQLite database path |
 | `PULSEOPS_DEMO` | `1` | Seed and simulate demo machines |
+| `PULSEOPS_ADMIN_TOKEN` | required | At least 32 characters; protects every management API route |
 | `PULSEOPS_AI_ENABLED` | `0` | Explicitly enable the AI advisor |
 | `OPENAI_API_KEY` | empty | API credential; keep it in `.env` or a secret manager |
 | `OPENAI_MODEL` | `gpt-6.2-astra` | Model used for on-demand fleet suggestions |
@@ -107,6 +111,6 @@ docker compose up --build
 
 The SQLite database is stored in the named `pulseops-data` volume. Compose reads optional values from `.env`; AI stays off unless explicitly enabled.
 
-## Deployment note
+## Security model
 
-The manager interface and management APIs are not authenticated yet. Keep the service on a trusted network or behind an authentication proxy with HTTPS before exposing it publicly. The AI advisor is opt-in, but the same network protection is required to prevent unauthorized use of an enabled API key.
+The browser dashboard and all fleet-management APIs require the configured administrator bearer token. The public health endpoint exposes only service status; agent ingestion uses a separate per-host token. The current deployment supports one shared administrator token rather than individual user accounts. Keep it in a secret manager, rotate it when an administrator leaves, and terminate TLS at a trusted reverse proxy before exposing the service. Never send the administrator token or agent tokens over plain HTTP on an untrusted network. AI remains opt-in and uses the same protected management API.
