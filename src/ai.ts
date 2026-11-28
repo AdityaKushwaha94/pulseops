@@ -8,7 +8,7 @@ const client = config.aiEnabled
   ? new OpenAI({ apiKey: config.openAiApiKey, timeout: config.openAiTimeoutMs, maxRetries: 1 })
   : undefined;
 
-export async function generateFleetSuggestions(): Promise<string> {
+export async function generateFleetSuggestions(organizationId: string): Promise<string> {
   if (!client) throw new HttpError(503, "Enable the advisor and configure OPENAI_API_KEY to request analysis.");
   const [servers, alerts, thresholds] = await Promise.all([
     pool.query(
@@ -18,14 +18,17 @@ export async function generateFleetSuggestions(): Promise<string> {
       "  SELECT cpu, memory, disk, load_1m FROM metrics\n" +
       "  WHERE server_id = s.id ORDER BY recorded_at DESC LIMIT 1\n" +
       ") latest ON true\n" +
-      "ORDER BY s.name LIMIT 50"
+      "WHERE s.organization_id = $1 ORDER BY s.name LIMIT 50",
+      [organizationId]
     ),
     pool.query(
       "SELECT metric, severity, status, count(*)::int AS count\n" +
-      "FROM alerts WHERE status IN ('open', 'acknowledged')\n" +
-      "GROUP BY metric, severity, status"
+      "FROM alerts a JOIN servers s ON s.id = a.server_id\n" +
+      "WHERE s.organization_id = $1 AND a.status IN ('open', 'acknowledged')\n" +
+      "GROUP BY metric, severity, status",
+      [organizationId]
     ),
-    getThresholds()
+    getThresholds(organizationId)
   ]);
   const now = Date.now();
   const context = {

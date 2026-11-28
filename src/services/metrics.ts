@@ -12,11 +12,11 @@ type MetricInput = z.infer<typeof metricInputSchema>;
 type Thresholds = { cpu: number; memory: number; disk: number };
 type ThresholdRow = QueryResultRow & { key: keyof Thresholds; value: number | string };
 
-export async function getThresholds(): Promise<Thresholds> {
-  const key = "pulseops:thresholds";
+export async function getThresholds(organizationId: string): Promise<Thresholds> {
+  const key = "pulseops:thresholds:" + organizationId;
   const cached = await redis.get(key);
   if (cached) return JSON.parse(cached) as Thresholds;
-  const result = await pool.query<ThresholdRow>("SELECT key, value FROM settings");
+  const result = await pool.query<ThresholdRow>("SELECT key, value FROM settings WHERE organization_id = $1", [organizationId]);
   const values: Thresholds = { ...defaultThresholds };
   for (const row of result.rows) values[row.key] = Number(row.value);
   await redis.set(key, JSON.stringify(values), { EX: 10 });
@@ -39,10 +39,14 @@ async function evaluateThresholds(client: PoolClient, serverId: string, data: Me
         [serverId, metric]
       );
       if (active.rowCount) {
-        await client.query(
-          "UPDATE alerts SET value = $2, threshold = $3, severity = $4 WHERE server_id = $1 AND metric = $5 AND status IN ('open', 'acknowledged')",
+        const updated = await client.query(
+          "UPDATE alerts SET value = $2, threshold = $3, severity = $4\n" +
+          "WHERE server_id = $1 AND metric = $5 AND status IN ('open', 'acknowledged')\n" +
+          "AND (value IS DISTINCT FROM $2 OR threshold IS DISTINCT FROM $3 OR severity IS DISTINCT FROM $4)\n" +
+          "RETURNING id",
           [serverId, value, threshold, severity, metric]
         );
+        changed ||= (updated.rowCount ?? 0) > 0;
       } else {
         const inserted = await client.query(
           "INSERT INTO alerts (id, server_id, metric, value, threshold, severity, status, created_at)\n" +
@@ -65,8 +69,8 @@ async function evaluateThresholds(client: PoolClient, serverId: string, data: Me
   return changed;
 }
 
-export async function saveMetric(serverId: string, data: MetricInput): Promise<void> {
-  const thresholds = await getThresholds();
+export async function saveMetric(serverId: string, data: MetricInput, organizationId: string): Promise<void> {
+  const thresholds = await getThresholds(organizationId);
   const alertChanged = await inTransaction(async (client) => {
     const inserted = await client.query<{ recorded_at: Date }>(
       "INSERT INTO metrics\n" +
@@ -89,7 +93,12 @@ export async function saveMetric(serverId: string, data: MetricInput): Promise<v
     return evaluateThresholds(client, serverId, data, thresholds, recordedAt);
   });
   if (alertChanged) {
-    await invalidateCachedJson("overview", "alerts:all", "alerts:active");
-    await publishDashboardRefresh();
+    await invalidateCachedJson(
+      "overview:" + organizationId,
+      "alerts:" + organizationId + ":all",
+      "alerts:" + organizationId + ":active",
+      "alerts:" + organizationId + ":resolved"
+    );
+    await publishDashboardRefresh(organizationId);
   }
 }

@@ -15,7 +15,9 @@
     "migrate": "node dist/migrate.js",
     "import:sqlite": "node dist/import-sqlite.js",
     "maintain": "node dist/maintenance.js",
-    "agent": "node dist/agent.js"
+    "agent": "node dist/agent.js",
+    "load:provision": "node scripts/provision-load-users.mjs",
+    "load:cleanup": "node scripts/cleanup-load-users.mjs"
   },
   "dependencies": {
     "@prometheus-io/client": "^0.16.1",

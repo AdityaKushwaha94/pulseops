@@ -25,8 +25,8 @@ async function seedDemoFleet(): Promise<void> {
   await inTransaction(async (client) => {
     for (const node of nodes) {
       await client.query(
-        "INSERT INTO servers (id, name, hostname, region, token_hash, is_demo, created_at, last_seen)\n" +
-        "VALUES ($1, $2, $3, $4, $5, true, now(), now()) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO servers (id, name, hostname, region, token_hash, is_demo, created_at, last_seen, organization_id)\n" +
+        "VALUES ($1, $2, $3, $4, $5, true, now(), now(), 'default') ON CONFLICT (id) DO NOTHING",
         [node.id, node.name, node.hostname, node.region, hashAgentToken(randomBytes(32).toString("base64url"))]
       );
       const hasMetrics = await client.query("SELECT 1 FROM metrics WHERE server_id = $1 LIMIT 1", [node.id]);
@@ -48,7 +48,7 @@ async function seedDemoFleet(): Promise<void> {
 }
 
 async function writeDemoReadings(): Promise<void> {
-  const enabled = await pool.query<{ id: string }>("SELECT id FROM servers WHERE is_demo AND enabled");
+  const enabled = await pool.query<{ id: string }>("SELECT id FROM servers WHERE is_demo AND enabled AND organization_id = 'default'");
   const byId = new Set(enabled.rows.map((row) => row.id));
   const phase = Date.now() / 12_000;
   for (const [index, node] of nodes.entries()) {
@@ -62,7 +62,7 @@ async function writeDemoReadings(): Promise<void> {
       load_1m: Number((node.cpu / 100 * 8).toFixed(2)),
       uptime_seconds: 10_000_000 + Math.floor(process.uptime())
     });
-    await saveMetric(node.id, input);
+    await saveMetric(node.id, input, "default");
   }
 }
 

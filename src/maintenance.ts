@@ -20,6 +20,7 @@ async function maintainPartitions(): Promise<void> {
     locked = lock.rows[0]?.locked === true;
     if (!locked) return;
     await client.query("SELECT pulseops_maintain_metric_partitions()");
+    await client.query("DELETE FROM user_sessions WHERE expires_at < now()");
     logger.info("Metric partitions and retention are current");
   } finally {
     if (locked) await client.query("SELECT pg_advisory_unlock(81025, 2)").catch(() => undefined);

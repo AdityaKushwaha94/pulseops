@@ -14,3 +14,4 @@
 .auth-error{min-height:14px;margin:8px 0;color:#a33d36;font-size:10px}
 #logout-btn{font-size:10px}
 @media(max-width:760px){.ai-panel .panel-heading{align-items:flex-start;flex-direction:column}.ai-panel .button{width:100%}}
+.user-form label{display:grid;gap:6px;align-items:stretch}.user-form input,.user-form select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:7px;color:#304b3e;background:#fff}.user-table-wrap{margin-top:20px}.user-table-wrap table{min-width:480px}.user-table-wrap td{font-size:10px}

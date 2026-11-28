@@ -2,20 +2,26 @@ import http from "k6/http";
 import { check, sleep } from "k6";
 
 const baseUrl = (__ENV.PULSEOPS_BASE_URL || "").replace(/\/+$/, "");
-const adminToken = __ENV.PULSEOPS_ADMIN_TOKEN || "";
+const usersFile = __ENV.PULSEOPS_USERS_FILE || "";
+const users = usersFile ? JSON.parse(open(usersFile)) : [];
 const vus = Number(__ENV.K6_VUS || 5000);
-const duration = __ENV.K6_DURATION || "31m";
+const durationSeconds = Number(__ENV.K6_DURATION_SECONDS || 1800);
 
-if (!baseUrl || !adminToken) {
-  throw new Error("Set PULSEOPS_BASE_URL and PULSEOPS_ADMIN_TOKEN before starting the event-stream load profile.");
+function durationString(seconds) {
+  return `${Math.floor(seconds / 60)}m${seconds % 60}s`;
+}
+
+if (!baseUrl || users.length < vus || !Number.isInteger(durationSeconds) || durationSeconds < 60) {
+  throw new Error("Set PULSEOPS_BASE_URL, PULSEOPS_USERS_FILE with one viewer per VU, K6_VUS, and K6_DURATION_SECONDS (at least 60).");
 }
 
 export const options = {
   scenarios: {
     event_streams: {
-      executor: "constant-vus",
+      executor: "per-vu-iterations",
       vus,
-      duration,
+      iterations: 1,
+      maxDuration: durationString(durationSeconds + 120),
       gracefulStop: "30s"
     }
   },
@@ -26,14 +32,21 @@ export const options = {
 };
 
 export default function () {
-  if (__ITER === 0) sleep(Math.random() * 30);
+  const user = users[__VU - 1];
+  sleep(Math.random() * 30);
+  const login = http.post(baseUrl + "/api/auth/login", JSON.stringify(user), {
+    headers: { "Content-Type": "application/json", Origin: baseUrl },
+    timeout: "10s",
+    tags: { endpoint: "login" }
+  });
+  if (!check(login, { "user signs in": (response) => response.status === 200 })) return;
+
   const response = http.get(baseUrl + "/api/events", {
-    headers: { Authorization: "Bearer " + adminToken },
-    timeout: "31m",
-    tags: { endpoint: "dashboard_events" }
+    timeout: durationString(durationSeconds + 60),
+    tags: { endpoint: "events" }
   });
   check(response, {
-    "event stream opens successfully": (result) => result.status === 200 &&
+    "event stream stays open for the configured interval": (result) => result.status === 200 &&
       String(result.headers["Content-Type"] || "").includes("text/event-stream")
   });
 }

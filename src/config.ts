@@ -10,7 +10,8 @@ const schema = z.object({
   DB_POOL_MAX: z.coerce.number().int().min(2).max(100).default(20),
   DB_SSL: z.enum(["0", "1"]).default("0"),
   TRUST_PROXY: z.enum(["0", "1"]).default("0"),
-  PULSEOPS_ADMIN_TOKEN: z.string().default(""),
+  PULSEOPS_BOOTSTRAP_EMAIL: z.string().email().or(z.literal("")).default(""),
+  PULSEOPS_BOOTSTRAP_PASSWORD: z.string().max(1024).default(""),
   PULSEOPS_DEMO: z.enum(["0", "1"]).default("0"),
   PULSEOPS_AI_ENABLED: z.enum(["0", "1"]).default("0"),
   OPENAI_API_KEY: z.string().default(""),
@@ -30,7 +31,8 @@ export const config = {
   databasePoolMax: parsed.DB_POOL_MAX,
   redisUrl: parsed.REDIS_URL,
   trustProxy: parsed.TRUST_PROXY === "1",
-  adminToken: parsed.PULSEOPS_ADMIN_TOKEN,
+  bootstrapEmail: parsed.PULSEOPS_BOOTSTRAP_EMAIL.toLowerCase(),
+  bootstrapPassword: parsed.PULSEOPS_BOOTSTRAP_PASSWORD,
   demoEnabled: parsed.PULSEOPS_DEMO === "1",
   aiEnabled: parsed.PULSEOPS_AI_ENABLED === "1" && parsed.OPENAI_API_KEY.length > 0,
   openAiApiKey: parsed.OPENAI_API_KEY,
@@ -41,7 +43,12 @@ export const config = {
 export const defaultThresholds = { cpu: 85, memory: 90, disk: 90 } as const;
 
 export function validateSecurityConfig(): void {
-  if (config.adminToken.length < 32) {
-    throw new Error("PULSEOPS_ADMIN_TOKEN must contain at least 32 characters. Generate a unique token and keep it in a secret manager.");
+  const hasBootstrapEmail = config.bootstrapEmail.length > 0;
+  const hasBootstrapPassword = config.bootstrapPassword.length > 0;
+  if (hasBootstrapEmail !== hasBootstrapPassword) {
+    throw new Error("Set both PULSEOPS_BOOTSTRAP_EMAIL and PULSEOPS_BOOTSTRAP_PASSWORD, or leave both unset after the first account is created.");
+  }
+  if (hasBootstrapPassword && config.bootstrapPassword.length < 14) {
+    throw new Error("PULSEOPS_BOOTSTRAP_PASSWORD must contain at least 14 characters.");
   }
 }

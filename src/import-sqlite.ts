@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -28,6 +29,12 @@ function valuesSql(rows: number, columns: number): string {
   }).join(", ");
 }
 
+async function hashSourceFile(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 async function insertBatches(
   dbClient: PoolClient,
   statement: string,
@@ -45,9 +52,9 @@ async function insertBatches(
   return total;
 }
 
-function sqliteRows(database: DatabaseSync, sql: string): Iterable<SqliteRow> {
+function sqliteRows(database: DatabaseSync, sql: string, ...parameters: (string | number | bigint | null)[]): Iterable<SqliteRow> {
   const statement: StatementSync = database.prepare(sql);
-  return statement.iterate() as Iterable<SqliteRow>;
+  return statement.iterate(...parameters) as Iterable<SqliteRow>;
 }
 
 function assertSchema(database: DatabaseSync): void {
@@ -73,7 +80,7 @@ function assertSchema(database: DatabaseSync): void {
 }
 
 const sourcePath = resolve(process.argv[2] ?? "pulseops.db");
-const sourceKey = createHash("sha256").update(sourcePath).digest("hex");
+let sourceKey = "unavailable";
 let sqlite: DatabaseSync | undefined;
 let client: PoolClient | undefined;
 const clientPool = new Pool({
@@ -89,6 +96,11 @@ const clientPool = new Pool({
 try {
   sqlite = new DatabaseSync(sourcePath, { readOnly: true });
   assertSchema(sqlite);
+  sourceKey = await hashSourceFile(sourcePath);
+  const retentionStart = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+  const expiredMetrics = Number((sqlite.prepare(
+    "SELECT count(*) AS total FROM metrics WHERE julianday(ts) < julianday(?)"
+  ).get(retentionStart) as SqliteRow | undefined)?.total ?? 0);
   client = await clientPool.connect();
   await client.query("BEGIN");
   try {
@@ -110,16 +122,20 @@ try {
 
       const servers = await insertBatches(
         client,
-        "INSERT INTO servers (id, name, hostname, region, token_hash, enabled, is_demo, created_at, last_seen) VALUES __VALUES__",
-        9,
+        "INSERT INTO servers (id, name, hostname, region, token_hash, enabled, is_demo, created_at, last_seen, organization_id) VALUES __VALUES__",
+        10,
         sqliteRows(sqlite, "SELECT id, name, hostname, region, token_hash, enabled, is_demo, created_at, last_seen FROM servers ORDER BY id"),
-        (row) => [row.id, row.name, row.hostname, row.region, row.token_hash, Boolean(row.enabled), Boolean(row.is_demo), row.created_at, row.last_seen]
+        (row) => [row.id, row.name, row.hostname, row.region, row.token_hash, Boolean(row.enabled), Boolean(row.is_demo), row.created_at, row.last_seen, "default"]
       );
       const metrics = await insertBatches(
         client,
         "INSERT INTO metrics (id, server_id, recorded_at, cpu, memory, disk, memory_total_gb, disk_total_gb, load_1m, uptime_seconds) OVERRIDING SYSTEM VALUE VALUES __VALUES__ ON CONFLICT (recorded_at, id) DO NOTHING",
         10,
-        sqliteRows(sqlite, "SELECT id, server_id, ts, cpu, memory, disk, memory_total, disk_total, load_1m, uptime FROM metrics ORDER BY id"),
+        sqliteRows(
+          sqlite,
+          "SELECT id, server_id, ts, cpu, memory, disk, memory_total, disk_total, load_1m, uptime FROM metrics WHERE julianday(ts) >= julianday(?) ORDER BY id",
+          retentionStart
+        ),
         (row) => [row.id, row.server_id, row.ts, row.cpu, row.memory, row.disk, row.memory_total, row.disk_total, row.load_1m, Math.floor(Number(row.uptime))]
       );
       const alerts = await insertBatches(
@@ -131,15 +147,15 @@ try {
       );
       const settings = await insertBatches(
         client,
-        "INSERT INTO settings (key, value) VALUES __VALUES__ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-        2,
+        "INSERT INTO settings (organization_id, key, value) VALUES __VALUES__ ON CONFLICT (organization_id, key) DO UPDATE SET value = EXCLUDED.value",
+        3,
         sqliteRows(sqlite, "SELECT key, value FROM settings ORDER BY key"),
-        (row) => [row.key, Number(row.value)]
+        (row) => ["default", row.key, Number(row.value)]
       );
       await client.query(
         "SELECT setval(pg_get_serial_sequence('metrics', 'id'), COALESCE((SELECT max(id) FROM metrics), 1), EXISTS (SELECT 1 FROM metrics))"
       );
-      const counts = { servers, metrics, alerts, settings };
+      const counts = { servers, metrics, expired_metrics_omitted: expiredMetrics, alerts, settings };
       await client.query("INSERT INTO legacy_imports (source_key, counts) VALUES ($1, $2)", [sourceKey, counts]);
       await client.query("COMMIT");
       logger.info({ sourceKey, counts }, "SQLite data imported into PostgreSQL");

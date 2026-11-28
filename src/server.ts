@@ -4,10 +4,12 @@ import { config, validateSecurityConfig } from "./config.js";
 import { pool } from "./db.js";
 import { logger } from "./logger.js";
 import { connectRedis, redis } from "./redis.js";
+import { ensureBootstrapUser } from "./security.js";
 import { stopEventStreams } from "./services/events.js";
 
 validateSecurityConfig();
 await Promise.all([pool.query("SELECT 1"), connectRedis(), initializeAppDependencies()]);
+await ensureBootstrapUser();
 
 const server = createServer(app);
 server.keepAliveTimeout = 65_000;
@@ -29,14 +31,18 @@ async function shutdown(signal: string): Promise<void> {
     server.closeAllConnections();
     process.exit(1);
   }, 15_000).unref();
-  await stopEventStreams();
-  server.close(async (error) => {
-    if (error) logger.error({ err: error }, "HTTP server close failed");
-    await Promise.allSettled([pool.end(), redis.quit()]);
-    clearTimeout(forceExit);
-    process.exit(error ? 1 : 0);
+  const serverClosed = new Promise<Error | undefined>((resolve) => {
+    server.close((error) => resolve(error));
   });
   server.closeIdleConnections();
+  await stopEventStreams().catch((streamError: unknown) => {
+    logger.error({ err: streamError }, "Could not close all dashboard event streams cleanly");
+  });
+  const closeError = await serverClosed;
+  if (closeError) logger.error({ err: closeError }, "HTTP server close failed");
+  await Promise.allSettled([pool.end(), redis.quit()]);
+  clearTimeout(forceExit);
+  process.exit(closeError ? 1 : 0);
 }
 
 process.on("SIGTERM", () => void shutdown("SIGTERM"));

@@ -70,6 +70,7 @@ async function send(token: string): Promise<void> {
     body: JSON.stringify(await sample()),
     signal: AbortSignal.timeout(10_000)
   });
+  await response.arrayBuffer();
   if (!response.ok) throw new Error("Ingestion returned HTTP " + response.status);
 }
 

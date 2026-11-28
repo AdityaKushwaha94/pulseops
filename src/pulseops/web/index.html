@@ -23,7 +23,7 @@
       </nav>
       <div class="sidebar-bottom">
         <div class="system-card"><span class="online-dot"></span><div><strong>All systems operational</strong><small>Central API · v0.2.0</small></div></div>
-        <div class="user-chip"><div class="avatar">PO</div><div><strong>PulseOps Admin</strong><small>Fleet manager</small></div><span class="more">···</span></div>
+        <div class="user-chip"><div class="avatar">PO</div><div><strong id="user-email">PulseOps</strong><small id="user-role">Workspace user</small></div><span class="more">···</span></div>
       </div>
     </aside>
 
@@ -74,19 +74,54 @@
 
         <section id="page-settings" class="page">
           <div class="page-heading"><div><p class="eyebrow">CONFIGURATION</p><h1>Settings</h1><p class="subheading">Tune your monitoring and alert behavior.</p></div></div>
-          <div class="settings-layout"><article class="panel settings-panel"><div class="panel-heading"><div><h2>Alert thresholds</h2><p>Open an alert when a metric exceeds its limit.</p></div><span class="settings-icon">⌁</span></div><form id="threshold-form" class="threshold-form"><label>CPU usage <span><input name="cpu" type="number" min="1" max="100" required> <b>%</b></span></label><label>Memory usage <span><input name="memory" type="number" min="1" max="100" required> <b>%</b></span></label><label>Disk usage <span><input name="disk" type="number" min="1" max="100" required> <b>%</b></span></label><button class="button primary" type="submit">Save thresholds</button><p id="settings-feedback" class="form-feedback"></p></form></article><article class="panel settings-panel"><div class="panel-heading"><div><h2>Agent & data</h2><p>Distributed collector configuration</p></div><span class="settings-icon">⌘</span></div><div class="info-rows"><div><span>Central API</span><strong id="api-address">—</strong></div><div><span>Metric retention</span><strong>31 days</strong></div><div><span>Dashboard refresh</span><strong id="refresh-interval">30 seconds</strong></div><div><span>Demo telemetry</span><strong id="demo-state">—</strong></div></div><div class="note-box"><strong>Production note</strong><p>Management routes require the configured administrator token. Use HTTPS and a secret manager before exposing the service.</p></div></article></div>
+          <div class="settings-layout">
+            <article class="panel settings-panel">
+              <div class="panel-heading"><div><h2>Alert thresholds</h2><p>Open an alert when a metric exceeds its limit.</p></div><span class="settings-icon">⌁</span></div>
+              <form id="threshold-form" class="threshold-form">
+                <label>CPU usage <span><input name="cpu" type="number" min="1" max="100" required> <b>%</b></span></label>
+                <label>Memory usage <span><input name="memory" type="number" min="1" max="100" required> <b>%</b></span></label>
+                <label>Disk usage <span><input name="disk" type="number" min="1" max="100" required> <b>%</b></span></label>
+                <button class="button primary" type="submit">Save thresholds</button><p id="settings-feedback" class="form-feedback"></p>
+              </form>
+            </article>
+            <article class="panel settings-panel">
+              <div class="panel-heading"><div><h2>Agent & data</h2><p>Distributed collector configuration</p></div><span class="settings-icon">⌘</span></div>
+              <div class="info-rows"><div><span>Central API</span><strong id="api-address">—</strong></div><div><span>Metric retention</span><strong>31 days</strong></div><div><span>Dashboard refresh</span><strong id="refresh-interval">30 seconds</strong></div><div><span>Demo telemetry</span><strong id="demo-state">—</strong></div></div>
+              <div class="note-box"><strong>Account security</strong><p>Each workspace member signs in with an individual account. Sessions use secure, HTTP-only cookies. Use HTTPS and a secret manager in production.</p></div>
+            </article>
+            <article id="workspace-users-panel" class="panel settings-panel hidden">
+              <div class="panel-heading"><div><h2>Workspace members</h2><p>Only the workspace owner can add or disable accounts.</p></div><span class="settings-icon">♙</span></div>
+              <form id="user-form" class="threshold-form user-form" method="post" action="/">
+                <label>Email<input name="email" type="email" required maxlength="254" autocomplete="off" placeholder="teammate@example.com"></label>
+                <label>Initial password<input name="password" type="password" required minlength="14" maxlength="1024" autocomplete="new-password"></label>
+                <label>Role<select name="role"><option value="viewer">Viewer</option><option value="admin">Administrator</option></select></label>
+                <button class="button primary" type="submit">Add member</button>
+              </form>
+              <div class="table-toolbar user-toolbar"><label class="search-box"><span>⌕</span><input id="user-search" type="search" placeholder="Search members" maxlength="80"></label><span id="user-summary" class="muted-label"></span></div>
+              <div class="table-wrap user-table-wrap"><table class="full-table"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody id="workspace-users"></tbody></table></div>
+              <div class="pagination"><button id="user-prev" class="small-action">Previous</button><button id="user-next" class="small-action">Next</button></div>
+            </article>
+            <article class="panel settings-panel">
+              <div class="panel-heading"><div><h2>Account security</h2><p>Change your workspace password.</p></div><span class="settings-icon">⌑</span></div>
+              <form id="password-form" class="threshold-form user-form" method="post" action="/">
+                <label>Current password<input name="current_password" type="password" required maxlength="1024" autocomplete="current-password"></label>
+                <label>New password<input name="new_password" type="password" required minlength="14" maxlength="1024" autocomplete="new-password"></label>
+                <button class="button primary" type="submit">Change password</button>
+              </form>
+            </article>
+          </div>
           <footer class="page-footer"><span>Threshold changes apply to new agent readings.</span><span>Configuration is stored centrally.</span></footer>
         </section>
       </div>
     </main>
   </div>
 
-  <dialog id="admin-login-dialog" class="modal auth-modal">
-    <form id="admin-login-form">
-      <div class="modal-head"><div><p class="eyebrow">SECURE ACCESS</p><h2>Sign in to PulseOps</h2><p>Enter the administrator token configured on the central service.</p></div></div>
-      <div class="form-fields"><label>Administrator token<input id="admin-token" name="admin_token" type="password" required minlength="32" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Paste your admin token"></label></div>
+  <dialog id="admin-login-dialog" class="modal auth-modal" aria-labelledby="login-title">
+    <form id="admin-login-form" method="dialog">
+      <div class="modal-head"><div><p class="eyebrow">SECURE ACCESS</p><h2 id="login-title">Sign in to PulseOps</h2><p>Use your workspace account to continue.</p></div></div>
+      <div class="form-fields"><label>Email<input id="login-email" name="email" type="email" required maxlength="254" autocomplete="username" placeholder="you@example.com"></label><label>Password<input id="login-password" name="password" type="password" required maxlength="1024" autocomplete="current-password"></label></div>
       <p id="admin-login-error" class="auth-error" role="alert"></p>
-      <div class="modal-actions"><button class="button primary" type="submit">Unlock dashboard</button></div>
+      <div class="modal-actions"><button class="button primary" type="submit">Sign in</button></div>
     </form>
   </dialog>
   <dialog id="server-dialog" class="modal"><form id="server-form" method="dialog"><div class="modal-head"><div><p class="eyebrow">FLEET MANAGEMENT</p><h2 id="server-dialog-title">Add a server</h2><p>Connect a machine to this PulseOps instance.</p></div><button type="button" class="close-button" data-close="server-dialog">×</button></div><div class="form-fields"><label>Display name<input name="name" required minlength="2" maxlength="80" placeholder="Production API 01"></label><label>Hostname<input name="hostname" required minlength="2" maxlength="253" placeholder="api-01.example.com"></label><label>Region<input name="region" required minlength="2" maxlength="80" placeholder="US East"></label></div><p class="modal-hint">Save to create a unique enrollment token for the host agent.</p><div class="modal-actions"><button type="button" class="button secondary" data-close="server-dialog">Cancel</button><button class="button primary" type="submit">Save server</button></div></form></dialog>

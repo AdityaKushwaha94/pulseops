@@ -9,7 +9,24 @@ export class HttpError extends Error {
   }
 }
 
-export const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
+export const errorHandler: ErrorRequestHandler = (error, request, response, next) => {
+  if (response.headersSent) {
+    next(error);
+    return;
+  }
+  const requestError = error as { type?: string } | undefined;
+  if (requestError?.type === "entity.parse.failed" || requestError?.type === "request.size.invalid") {
+    response.status(400).json({ detail: "Request body is invalid." });
+    return;
+  }
+  if (requestError?.type === "entity.too.large") {
+    response.status(413).json({ detail: "Request body exceeds the 32 KB limit." });
+    return;
+  }
+  if (requestError?.type === "encoding.unsupported" || requestError?.type === "charset.unsupported") {
+    response.status(415).json({ detail: "Request encoding is not supported." });
+    return;
+  }
   if (error instanceof ZodError) {
     response.status(400).json({ detail: "Request validation failed", errors: error.issues });
     return;

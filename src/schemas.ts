@@ -24,3 +24,21 @@ export const thresholdsSchema = z.object({
 
 export const metricsRangeSchema = z.enum(["1h", "6h", "24h", "7d"]);
 export const alertStatusSchema = z.enum(["active", "all", "resolved"]);
+
+export const loginSchema = z.object({
+  email: z.string().trim().email().max(254),
+  password: z.string().min(1).max(1024)
+}).strict();
+
+export const userInputSchema = z.object({
+  email: z.string().trim().email().max(254),
+  password: z.string().min(14).max(1024),
+  role: z.enum(["admin", "viewer"])
+}).strict();
+
+export const passwordChangeSchema = z.object({
+  current_password: z.string().min(1).max(1024),
+  new_password: z.string().min(14).max(1024)
+}).strict();
+
+export const userStatusSchema = z.object({ active: z.boolean() }).strict();
