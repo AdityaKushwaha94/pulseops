@@ -1,213 +1,55 @@
-"""PulseOps central API and dashboard server."""
+"""FastAPI routes and lifecycle for the PulseOps central service."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
-import math
-import os
+import logging
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from openai import OpenAIError
 
-DB_PATH = Path(os.getenv("PULSEOPS_DB", "pulseops.db"))
-DEMO_ENABLED = os.getenv("PULSEOPS_DEMO", "1").lower() not in {"0", "false", "no"}
-WEB_DIR = Path(__file__).parent / "web"
-DEFAULT_THRESHOLDS = {"cpu": 85, "memory": 90, "disk": 90}
+from pulseops.config import AI_ENABLED, DEMO_ENABLED, HOST, OPENAI_API_KEY, OPENAI_MODEL, PORT, WEB_DIR
+from pulseops.database import connect, init_db, thresholds
+from pulseops.models import MetricInput, ServerInput, ThresholdInput
+from pulseops.services.ai import AIUnavailable, build_fleet_context, generate_suggestions
+from pulseops.services.metrics import demo_loop, insert_metric, metric_dict, now_iso, seed_demo
 
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-@contextmanager
-def connect():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DB_PATH, timeout=10)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA foreign_keys=ON")
-    try:
-        yield connection
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
-
-
-def init_db() -> None:
-    with connect() as db:
-        db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS servers (
-                id TEXT PRIMARY KEY, name TEXT NOT NULL, hostname TEXT NOT NULL,
-                region TEXT NOT NULL DEFAULT 'Unassigned', token_hash TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1, is_demo INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL, last_seen TEXT
-            );
-            CREATE TABLE IF NOT EXISTS metrics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT NOT NULL,
-                ts TEXT NOT NULL, cpu REAL NOT NULL, memory REAL NOT NULL,
-                disk REAL NOT NULL, memory_total REAL NOT NULL DEFAULT 0,
-                disk_total REAL NOT NULL DEFAULT 0, load_1m REAL NOT NULL DEFAULT 0,
-                uptime REAL NOT NULL DEFAULT 0,
-                FOREIGN KEY(server_id) REFERENCES servers(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS metrics_server_ts ON metrics(server_id, ts);
-            CREATE TABLE IF NOT EXISTS alerts (
-                id TEXT PRIMARY KEY, server_id TEXT NOT NULL, metric TEXT NOT NULL,
-                value REAL NOT NULL, threshold REAL NOT NULL, severity TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL,
-                acknowledged_at TEXT, FOREIGN KEY(server_id) REFERENCES servers(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            """
-        )
-        for key, value in DEFAULT_THRESHOLDS.items():
-            db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
-        db.execute("DELETE FROM metrics WHERE ts < datetime('now','-30 days')")
-
-
-def thresholds(db: sqlite3.Connection) -> dict[str, float]:
-    rows = db.execute("SELECT key,value FROM settings").fetchall()
-    return {row["key"]: float(row["value"]) for row in rows}
-
-
-def insert_metric(db: sqlite3.Connection, server_id: str, data: dict[str, Any], ts: str | None = None) -> None:
-    timestamp = ts or now_iso()
-    db.execute(
-        """INSERT INTO metrics(server_id,ts,cpu,memory,disk,memory_total,disk_total,load_1m,uptime)
-           VALUES(?,?,?,?,?,?,?,?,?)""",
-        (server_id, timestamp, data["cpu_percent"], data["memory_percent"], data["disk_percent"],
-         data.get("memory_total_bytes", 0) / (1024 ** 3), data.get("disk_total_bytes", 0) / (1024 ** 3),
-         data.get("load_1m", 0), data.get("uptime_seconds", 0)),
-    )
-    db.execute("UPDATE servers SET last_seen=? WHERE id=?", (timestamp, server_id))
-    limits = thresholds(db)
-    for metric, value in (("cpu", data["cpu_percent"]), ("memory", data["memory_percent"]), ("disk", data["disk_percent"])):
-        active = db.execute("SELECT id FROM alerts WHERE server_id=? AND metric=? AND status IN ('open','acknowledged')", (server_id, metric)).fetchone()
-        if value >= limits[metric] and not active:
-            severity = "critical" if value >= min(99, limits[metric] + 10) else "warning"
-            db.execute(
-                "INSERT INTO alerts(id,server_id,metric,value,threshold,severity,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                (uuid.uuid4().hex[:10], server_id, metric, value, limits[metric], severity, "open", timestamp),
-            )
-        elif value < limits[metric] and active:
-            db.execute("UPDATE alerts SET status='resolved' WHERE id=?", (active["id"],))
-
-
-def metric_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
-    if row is None:
-        return None
-    return {
-        "timestamp": row["ts"], "cpu": row["cpu"], "memory": row["memory"], "disk": row["disk"],
-        "memory_total_gb": row["memory_total"], "disk_total_gb": row["disk_total"],
-        "load_1m": row["load_1m"], "uptime_seconds": row["uptime"],
-    }
-
-
-def seed_demo() -> None:
-    with connect() as db:
-        if db.execute("SELECT 1 FROM servers WHERE is_demo=1 LIMIT 1").fetchone():
-            return
-        machines = [
-            ("edge-01", "Edge Gateway 01", "edge-01.pulse.local", "US East", 35, 54, 42),
-            ("api-01", "API Node 01", "api-01.pulse.local", "US East", 63, 71, 61),
-            ("db-01", "Primary Database", "db-01.pulse.local", "EU West", 48, 82, 74),
-            ("worker-02", "Worker Node 02", "worker-02.pulse.local", "AP South", 76, 64, 39),
-        ]
-        now = time.time()
-        for sid, name, hostname, region, cpu, memory, disk in machines:
-            db.execute(
-                "INSERT OR IGNORE INTO servers(id,name,hostname,region,token_hash,is_demo,created_at,last_seen) VALUES(?,?,?,?,?,?,?,?)",
-                (sid, name, hostname, region, hashlib.sha256(secrets.token_bytes(24)).hexdigest(), 1, now_iso(), now_iso()),
-            )
-            for index in range(48):
-                phase = (index / 48) * math.tau
-                sample = {
-                    "cpu_percent": max(2, min(98, cpu + math.sin(phase) * 15 + math.sin(phase * 3) * 5)),
-                    "memory_percent": max(5, min(98, memory + math.sin(phase - .8) * 6)),
-                    "disk_percent": max(5, min(98, disk + math.sin(phase / 6) * 1.7)),
-                    "memory_total_bytes": (16 if "db" in sid else 8) * 1024 ** 3,
-                    "disk_total_bytes": 200 * 1024 ** 3,
-                    "load_1m": round(cpu / 100 * 8, 2),
-                    "uptime_seconds": 10_000_000 + index * 1800,
-                }
-                insert_metric(db, sid, sample, datetime.fromtimestamp(now - (47 - index) * 1800, timezone.utc).isoformat(timespec="seconds"))
-
-
-async def demo_loop() -> None:
-    phase = 0.0
-    while True:
-        await asyncio.sleep(5)
-        phase += .25
-        with connect() as db:
-            rows = db.execute("SELECT id FROM servers WHERE is_demo=1 AND enabled=1").fetchall()
-            for index, row in enumerate(rows):
-                base = [36, 63, 48, 76][index % 4]
-                cpu = max(4, min(99, base + math.sin(phase + index) * 24 + math.sin(phase * .35) * 8))
-                memory = [55, 71, 82, 64][index % 4] + math.sin(phase * .18 + index) * 3
-                disk = [42, 61, 74, 39][index % 4] + min(12, phase / 180)
-                sample = {
-                    "cpu_percent": cpu, "memory_percent": memory, "disk_percent": disk,
-                    "memory_total_bytes": (16 if index == 2 else 8) * 1024 ** 3,
-                    "disk_total_bytes": 200 * 1024 ** 3, "load_1m": round(cpu / 100 * 8, 2),
-                    "uptime_seconds": 10_000_000 + int(time.time() % 100_000),
-                }
-                insert_metric(db, row["id"], sample)
+LOG = logging.getLogger("pulseops.server")
+_AI_REQUEST_LOCK = threading.Lock()
+_AI_LAST_REQUEST: dict[str, float] = {}
+_AI_REQUEST_COOLDOWN_SECONDS = 30
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    task = None
     if DEMO_ENABLED:
         seed_demo()
         task = asyncio.create_task(demo_loop())
-    else:
-        task = None
     yield
     if task:
         task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
-app = FastAPI(title="PulseOps API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="PulseOps API", version="0.2.0", lifespan=lifespan)
 app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
-
-
-class ServerInput(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
-    hostname: str = Field(min_length=2, max_length=253)
-    region: str = Field(default="Unassigned", min_length=2, max_length=80)
-
-
-class MetricInput(BaseModel):
-    cpu_percent: float = Field(ge=0, le=100)
-    memory_percent: float = Field(ge=0, le=100)
-    disk_percent: float = Field(ge=0, le=100)
-    memory_total_bytes: int = Field(default=0, ge=0)
-    disk_total_bytes: int = Field(default=0, ge=0)
-    load_1m: float = Field(default=0, ge=0)
-    uptime_seconds: int = Field(default=0, ge=0)
-
-
-class ThresholdInput(BaseModel):
-    cpu: float = Field(ge=1, le=100)
-    memory: float = Field(ge=1, le=100)
-    disk: float = Field(ge=1, le=100)
 
 
 @app.get("/")
@@ -244,25 +86,28 @@ def create_server(payload: ServerInput) -> dict[str, Any]:
             "INSERT INTO servers(id,name,hostname,region,token_hash,created_at) VALUES(?,?,?,?,?,?)",
             (server_id, payload.name, payload.hostname, payload.region, hashlib.sha256(token.encode()).hexdigest(), now_iso()),
         )
-    return {"id": server_id, "name": payload.name, "hostname": payload.hostname, "region": payload.region, "agent_token": token}
+    return {"id": server_id, **payload.model_dump(), "agent_token": token}
 
 
 @app.put("/api/servers/{server_id}")
 def update_server(server_id: str, payload: ServerInput) -> dict[str, Any]:
     with connect() as db:
-        cursor = db.execute("UPDATE servers SET name=?,hostname=?,region=? WHERE id=?", (payload.name, payload.hostname, payload.region, server_id))
+        cursor = db.execute(
+            "UPDATE servers SET name=?,hostname=?,region=? WHERE id=?",
+            (payload.name, payload.hostname, payload.region, server_id),
+        )
         if cursor.rowcount == 0:
             raise HTTPException(404, "Server not found")
     return {"id": server_id, **payload.model_dump()}
 
 
 @app.delete("/api/servers/{server_id}", status_code=204)
-def delete_server(server_id: str) -> None:
+def delete_server(server_id: str) -> Response:
     with connect() as db:
-        db.execute("PRAGMA foreign_keys=ON")
         cursor = db.execute("DELETE FROM servers WHERE id=?", (server_id,))
         if cursor.rowcount == 0:
             raise HTTPException(404, "Server not found")
+    return Response(status_code=204)
 
 
 @app.post("/api/v1/ingest/{server_id}")
@@ -310,7 +155,10 @@ def list_alerts(status: str = Query(default="active", pattern="^(active|all|reso
 @app.post("/api/alerts/{alert_id}/ack")
 def acknowledge_alert(alert_id: str) -> dict[str, str]:
     with connect() as db:
-        cursor = db.execute("UPDATE alerts SET status='acknowledged',acknowledged_at=? WHERE id=? AND status='open'", (now_iso(), alert_id))
+        cursor = db.execute(
+            "UPDATE alerts SET status='acknowledged',acknowledged_at=? WHERE id=? AND status='open'",
+            (now_iso(), alert_id),
+        )
         if cursor.rowcount == 0:
             row = db.execute("SELECT status FROM alerts WHERE id=?", (alert_id,)).fetchone()
             if not row:
@@ -322,15 +170,46 @@ def acknowledge_alert(alert_id: str) -> dict[str, str]:
 @app.get("/api/settings")
 def get_settings() -> dict[str, Any]:
     with connect() as db:
-        return {"thresholds": thresholds(db), "demo_enabled": DEMO_ENABLED, "refresh_seconds": 5}
+        return {
+            "thresholds": thresholds(db), "demo_enabled": DEMO_ENABLED, "refresh_seconds": 5,
+            "ai_enabled": AI_ENABLED and bool(OPENAI_API_KEY), "ai_model": OPENAI_MODEL,
+        }
 
 
 @app.put("/api/settings/thresholds")
 def update_thresholds(payload: ThresholdInput) -> dict[str, Any]:
     with connect() as db:
         for key, value in payload.model_dump().items():
-            db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(value)),
+            )
     return {"thresholds": payload.model_dump()}
+
+
+@app.post("/api/ai/suggestions")
+async def ai_suggestions(request: Request) -> dict[str, str]:
+    if not AI_ENABLED or not OPENAI_API_KEY:
+        raise HTTPException(503, "AI advisor is disabled. Set PULSEOPS_AI_ENABLED=1 and configure OPENAI_API_KEY.")
+    caller = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with _AI_REQUEST_LOCK:
+        previous = _AI_LAST_REQUEST.get(caller, 0)
+        if now - previous < _AI_REQUEST_COOLDOWN_SECONDS:
+            raise HTTPException(429, "Please wait 30 seconds before requesting more suggestions.")
+        _AI_LAST_REQUEST[caller] = now
+        if len(_AI_LAST_REQUEST) > 1000:
+            _AI_LAST_REQUEST.clear()
+            _AI_LAST_REQUEST[caller] = now
+    context = build_fleet_context()
+    try:
+        suggestions = await asyncio.to_thread(generate_suggestions, context)
+    except AIUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (OpenAIError, RuntimeError):
+        LOG.exception("AI suggestion request failed")
+        raise HTTPException(502, "The AI advisor could not complete this request. Try again later.") from None
+    return {"model": OPENAI_MODEL, "generated_at": now_iso(), "suggestions": suggestions}
 
 
 @app.get("/api/overview")
@@ -351,7 +230,7 @@ def overview() -> dict[str, Any]:
 
 
 def run() -> None:
-    uvicorn.run("pulseops.server:app", host=os.getenv("PULSEOPS_HOST", "0.0.0.0"), port=int(os.getenv("PULSEOPS_PORT", "8000")), reload=False)
+    uvicorn.run("pulseops.server:app", host=HOST, port=PORT, reload=False)
 
 
 if __name__ == "__main__":
