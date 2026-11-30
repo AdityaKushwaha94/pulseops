@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import type { Request, RequestHandler, Response } from "express";
+import { insertAuditEvent, type AuditEventInput } from "./audit.js";
 import { config } from "./config.js";
 import { inTransaction, pool } from "./db.js";
 import { HttpError } from "./errors.js";
@@ -96,7 +97,11 @@ export function clearSessionCookies(response: Response): void {
   ]);
 }
 
-export async function createUserSession(userId: string, expectedPasswordHash?: string): Promise<{ token: string; csrfToken: string }> {
+export async function createUserSession(
+  userId: string,
+  expectedPasswordHash?: string,
+  auditEvent?: AuditEventInput
+): Promise<{ token: string; csrfToken: string }> {
   const token = randomBytes(32).toString("base64url");
   const csrfToken = randomBytes(32).toString("base64url");
   const tokenHash = hashSecret(token);
@@ -119,6 +124,7 @@ export async function createUserSession(userId: string, expectedPasswordHash?: s
       "INSERT INTO user_sessions (token_hash, user_id, csrf_hash, expires_at) VALUES ($1, $2, $3, to_timestamp($4 / 1000.0))",
       [tokenHash, userId, csrfHash, expiresAt]
     );
+    if (auditEvent) await insertAuditEvent(client, auditEvent);
     const session: AuthContext = {
       userId: user.id,
       organizationId: user.organization_id,
@@ -142,23 +148,30 @@ export async function createUserSession(userId: string, expectedPasswordHash?: s
   return { token, csrfToken };
 }
 
-export async function revokeUserSession(request: Request): Promise<void> {
+export async function revokeUserSession(request: Request, auditEvent?: AuditEventInput): Promise<void> {
   const token = readCookie(request, sessionCookie);
-  if (!token) return;
-  const tokenHash = hashSecret(token);
-  await pool.query("DELETE FROM user_sessions WHERE token_hash = $1", [tokenHash]);
-  await redis.del(sessionCacheKey(tokenHash)).catch((error: unknown) => {
-    logger.warn({ err: error }, "Session cache invalidation failed during sign-out");
+  const tokenHash = token ? hashSecret(token) : undefined;
+  await inTransaction(async (client) => {
+    if (tokenHash) await client.query("DELETE FROM user_sessions WHERE token_hash = $1", [tokenHash]);
+    if (auditEvent) await insertAuditEvent(client, auditEvent);
+  });
+  if (tokenHash) {
+    await redis.del(sessionCacheKey(tokenHash)).catch((error: unknown) => {
+      logger.warn({ err: error }, "Session cache invalidation failed during sign-out");
+    });
+  }
+}
+
+export async function invalidateSessionTokenHashes(tokenHashes: string[], userId?: string): Promise<void> {
+  if (tokenHashes.length === 0) return;
+  await redis.unlink(tokenHashes.map(sessionCacheKey)).catch((error: unknown) => {
+    logger.warn({ err: error, userId }, "Session cache invalidation failed while revoking user sessions");
   });
 }
 
 export async function revokeAllUserSessions(userId: string): Promise<void> {
   const result = await pool.query<{ token_hash: string }>("DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash", [userId]);
-  if (result.rows.length > 0) {
-    await redis.unlink(result.rows.map((row) => sessionCacheKey(row.token_hash))).catch((error: unknown) => {
-      logger.warn({ err: error, userId }, "Session cache invalidation failed while revoking user sessions");
-    });
-  }
+  await invalidateSessionTokenHashes(result.rows.map((row) => row.token_hash), userId);
 }
 
 async function loadAuthContext(request: Request): Promise<AuthContext> {
@@ -256,10 +269,19 @@ export async function ensureBootstrapUser(): Promise<void> {
     await client.query("SELECT pg_advisory_xact_lock(81025, 7)");
     const users = await client.query("SELECT 1 FROM users LIMIT 1");
     if (users.rowCount) return;
+    const userId = randomUUID();
     await client.query(
       "INSERT INTO users (id, organization_id, email, password_hash, role) VALUES ($1, 'default', $2, $3, 'owner')",
-      [randomUUID(), config.bootstrapEmail, passwordHash]
+      [userId, config.bootstrapEmail, passwordHash]
     );
+    await insertAuditEvent(client, {
+      organizationId: "default",
+      actorUserId: userId,
+      actorEmail: config.bootstrapEmail,
+      targetUserId: userId,
+      targetEmail: config.bootstrapEmail,
+      eventType: "workspace.owner.bootstrapped"
+    });
   });
   logger.info({ email: config.bootstrapEmail }, "Created the initial PulseOps owner account");
 }

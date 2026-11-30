@@ -101,6 +101,12 @@
               <div class="table-wrap user-table-wrap"><table class="full-table"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody id="workspace-users"></tbody></table></div>
               <div class="pagination"><button id="user-prev" class="small-action">Previous</button><button id="user-next" class="small-action">Next</button></div>
             </article>
+            <article id="security-audit-panel" class="panel settings-panel hidden">
+              <div class="panel-heading"><div><h2>Security activity</h2><p>Account sign-ins and workspace member changes.</p></div><button id="audit-refresh" class="small-action" type="button">Refresh</button></div>
+              <div class="table-wrap audit-table-wrap"><table class="full-table"><thead><tr><th>When</th><th>Activity</th><th>Actor</th><th>Member</th><th>Source IP</th></tr></thead><tbody id="security-audit-events"></tbody></table></div>
+              <div class="pagination"><span id="audit-summary" class="muted-label">Latest events</span><button id="audit-older" class="small-action" type="button">Load older</button></div>
+              <p class="audit-retention-note">Security events are retained for 365 days. Passwords, session cookies, and agent tokens are never recorded.</p>
+            </article>
             <article class="panel settings-panel">
               <div class="panel-heading"><div><h2>Account security</h2><p>Change your workspace password.</p></div><span class="settings-icon">⌑</span></div>
               <form id="password-form" class="threshold-form user-form" method="post" action="/">

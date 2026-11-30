@@ -66,6 +66,7 @@ The agent samples every 15 seconds by default, uses bounded request timeouts and
 - GET /api/health is a minimal public health response.
 - POST /api/v1/ingest/:serverId accepts a validated agent sample in X-Agent-Token.
 - Management routes under /api require an active workspace account and a valid browser session.
+- GET /api/audit-events returns the owner-visible security activity history using cursor pagination.
 - GET /api/events streams dashboard refresh signals for alert transitions.
 
 Agent tokens and session tokens are stored as SHA-256 hashes. Browser sessions use HTTP-only, SameSite cookies with a separate CSRF token for write requests. Passwords use scrypt; login attempts are rate-limited. Owners can add administrators and viewers, disable accounts, and revoke their sessions. Server, alert, metric, AI, cache, settings, and event data are scoped to the account's workspace. AI suggestions are disabled by default and send only pseudonymous, minimized fleet readings to the configured model.
@@ -80,7 +81,7 @@ The importer opens SQLite read-only and transfers servers, metric history, alert
 
 ## Data and retention
 
-Metric rows use UTC timestamps in daily PostgreSQL partitions. A dedicated maintenance process creates future partitions and drops daily partitions older than 31 days. Keep PostgreSQL backups and point-in-time recovery enabled in production. Changing the default retention requires a reviewed migration and a storage-capacity plan.
+Metric rows use UTC timestamps in daily PostgreSQL partitions. A dedicated maintenance process creates future partitions and drops daily partitions older than 31 days. Security activity records cover sign-ins, sign-outs, password changes, and member lifecycle actions; they are visible to the workspace owner and removed after 365 days. Passwords, session cookies, and agent tokens are never stored in the audit record. Keep PostgreSQL backups and point-in-time recovery enabled in production. Changing either retention period requires a reviewed migration and a storage-capacity plan.
 
 Database queries use parameter binding, a bounded pool, request/query timeouts, and indexes that match the fleet and time-range access paths. For deployments with many API replicas, connect through a managed PostgreSQL pooler and size total connections against the database plan.
 
@@ -94,7 +95,7 @@ The local Compose file is a single-host starting point. A production deployment 
 - a separate single logical maintenance worker (the database advisory lock prevents duplicate partition jobs);
 - a trusted proxy configuration, secret manager, and alerting on readiness, database saturation, Redis failures, ingestion latency, and dropped agent samples.
 
-This repository sets a target of 5,000 simultaneous dashboard users. The API now supports individual owner, administrator, and viewer accounts with records scoped to the default workspace, but that capacity is not certified by the local Compose setup. Workspace creation, SSO, MFA, email verification, and a security audit trail are not included. Complete those controls if they are required by your deployment, and run the load profile against production-sized API, Redis, and PostgreSQL resources before making a capacity claim.
+This repository sets a target of 5,000 simultaneous dashboard users. The API supports individual owner, administrator, and viewer accounts with records scoped to the default workspace, but that capacity is not certified by the local Compose setup. Workspace creation, SSO, MFA, and verified email are still open. Run the load profile against production-sized API, Redis, and PostgreSQL resources before making a capacity claim.
 
 Provision 5,000 distinct viewer accounts in staging with `npm run load:provision` after setting `PULSEOPS_BASE_URL`, `PULSEOPS_OWNER_EMAIL`, and `PULSEOPS_OWNER_PASSWORD`. The script writes randomized credentials to the ignored local file `ops/load/user-credentials.json`; protect it. Then set `PULSEOPS_USERS_FILE`, `K6_VUS=5000`, and `K6_DURATION_SECONDS=1800`, and run `k6 run ops/load/dashboard.js`. Each virtual user signs in, keeps one SSE connection open, and requests all dashboard APIs every 25–35 seconds; the profile gates on dashboard API p95 below 500 ms and less than 1% failed requests. `ops/load/events.js` isolates the SSE connection profile and should be run separately. Afterward, run `npm run load:cleanup` with the same owner settings to remove the generated accounts and delete the credentials file. Keep the load generator outside the PulseOps hosts and record its CPU/network usage with each result.
 
