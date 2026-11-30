@@ -15,3 +15,4 @@
 #logout-btn{font-size:10px}
 @media(max-width:760px){.ai-panel .panel-heading{align-items:flex-start;flex-direction:column}.ai-panel .button{width:100%}}
 .user-form label{display:grid;gap:6px;align-items:stretch}.user-form input,.user-form select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:7px;color:#304b3e;background:#fff}.user-table-wrap{margin-top:20px}.user-table-wrap table{min-width:480px}.user-table-wrap td{font-size:10px}
+.audit-table-wrap{margin-top:14px}.audit-table-wrap table{min-width:650px}.audit-table-wrap td{font-size:9px}.audit-retention-note{margin:12px 0 0;color:#95a198;font-size:9px;line-height:1.5}

@@ -7,9 +7,11 @@ import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import { collectDefaultMetrics, Counter, Registry } from "@prometheus-io/client";
 import { z } from "zod";
+import type { PoolClient } from "pg";
 import { generateFleetSuggestions } from "./ai.js";
+import { auditEventFromRequest, hashAuditSubject, insertAuditEvent, recordAuditEvent } from "./audit.js";
 import { config, defaultThresholds } from "./config.js";
-import { pool } from "./db.js";
+import { inTransaction, pool } from "./db.js";
 import { errorHandler, HttpError } from "./errors.js";
 import { logger } from "./logger.js";
 import { redis } from "./redis.js";
@@ -25,11 +27,13 @@ import {
   userStatusSchema
 } from "./schemas.js";
 import {
+  type AuthContext,
   authContext,
   clearSessionCookies,
   createUserSession,
   hashAgentToken,
   hashPassword,
+  invalidateSessionTokenHashes,
   requireCsrf,
   requireRole,
   requireUser,
@@ -141,6 +145,26 @@ adminRouter.use((request, response, next) => {
 });
 
 const authRouter = express.Router();
+async function auditedMutation<T>(
+  request: Request,
+  auth: AuthContext,
+  eventType: string,
+  operation: (client: PoolClient) => Promise<T>,
+  details: Record<string, string | number | boolean | null> = {},
+  target: (result: T) => { targetUserId?: string | null; targetEmail?: string | null } = () => ({})
+): Promise<T> {
+  return inTransaction(async (client) => {
+    const result = await operation(client);
+    await insertAuditEvent(client, auditEventFromRequest(request, eventType, {
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      actorEmail: auth.email,
+      ...target(result)
+    }, details));
+    return result;
+  });
+}
+
 authRouter.post("/auth/login", async (request, response) => {
   const origin = request.get("origin");
   let originHost = "";
@@ -153,18 +177,31 @@ authRouter.post("/auth/login", async (request, response) => {
     throw new HttpError(403, "Sign-in must come from this PulseOps origin.");
   }
   const input = loginSchema.parse(request.body);
+  const subjectHash = hashAuditSubject(input.email);
   await Promise.all([
-    consumeRateLimit("login-ip-email", (request.ip || "unknown") + ":" + input.email.toLowerCase(), 10, 60),
-    consumeRateLimit("login-email", input.email.toLowerCase(), 30, 15 * 60)
+    consumeRateLimit("login-ip-email", (request.ip || "unknown") + ":" + subjectHash, 10, 60),
+    consumeRateLimit("login-email", subjectHash, 30, 15 * 60)
   ]);
-  const result = await pool.query<{ id: string; email: string; role: "owner" | "admin" | "viewer"; active: boolean; password_hash: string }>(
-    "SELECT id, email, role, active, password_hash FROM users WHERE lower(email) = lower($1) LIMIT 1",
+  const result = await pool.query<{ id: string; organization_id: string; email: string; role: "owner" | "admin" | "viewer"; active: boolean; password_hash: string }>(
+    "SELECT id, organization_id, email, role, active, password_hash FROM users WHERE lower(email) = lower($1) LIMIT 1",
     [input.email]
   );
   const user = result.rows[0];
   const passwordMatches = await verifyPassword(input.password, user?.password_hash);
-  if (!user || !user.active || !passwordMatches) throw new HttpError(401, "Email or password is incorrect.");
-  const session = await createUserSession(user.id, user.password_hash);
+  if (!user || !user.active || !passwordMatches) {
+    await recordAuditEvent(auditEventFromRequest(request, "auth.login.failed", {
+      organizationId: user?.organization_id ?? "default",
+      targetUserId: user?.id ?? null,
+      targetEmail: user?.email ?? null,
+      subjectHash
+    }, { reason: "invalid_credentials" }));
+    throw new HttpError(401, "Email or password is incorrect.");
+  }
+  const session = await createUserSession(user.id, user.password_hash, auditEventFromRequest(request, "auth.login.succeeded", {
+    organizationId: user.organization_id,
+    actorUserId: user.id,
+    actorEmail: user.email
+  }, { method: "password" }));
   setSessionCookies(response, session.token, session.csrfToken);
   response.json({ user: { id: user.id, email: user.email, role: user.role } });
 });
@@ -175,20 +212,43 @@ authRouter.get("/auth/me", requireUser, (request, response) => {
 });
 
 authRouter.post("/auth/logout", requireUser, requireCsrf, async (request, response) => {
-  await revokeUserSession(request);
+  const auth = authContext(request);
+  await revokeUserSession(request, auditEventFromRequest(request, "auth.logout.succeeded", {
+    organizationId: auth.organizationId,
+    actorUserId: auth.userId,
+    actorEmail: auth.email
+  }));
   clearSessionCookies(response);
   response.status(204).end();
 });
 
 authRouter.post("/auth/password", requireUser, requireCsrf, async (request, response) => {
   const user = authContext(request);
+  await consumeRateLimit("password-change-user", user.userId, 5, 15 * 60);
   const input = passwordChangeSchema.parse(request.body);
   const current = await pool.query<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = $1 AND active", [user.userId]);
   if (!await verifyPassword(input.current_password, current.rows[0]?.password_hash)) {
+    await recordAuditEvent(auditEventFromRequest(request, "auth.password.change_failed", {
+      organizationId: user.organizationId,
+      actorUserId: user.userId,
+      actorEmail: user.email
+    }, { reason: "invalid_current_password" }));
     throw new HttpError(401, "Current password is incorrect.");
   }
+  const oldPasswordHash = current.rows[0]?.password_hash;
   const newPasswordHash = await hashPassword(input.new_password);
-  await pool.query("UPDATE users SET password_hash = $2 WHERE id = $1", [user.userId, newPasswordHash]);
+  await inTransaction(async (client) => {
+    const changed = await client.query<{ email: string }>(
+      "UPDATE users SET password_hash = $3 WHERE id = $1 AND active AND password_hash = $2 RETURNING email",
+      [user.userId, oldPasswordHash, newPasswordHash]
+    );
+    if (!changed.rows[0]) throw new HttpError(409, "Your password changed during this request. Sign in again and retry.");
+    await insertAuditEvent(client, auditEventFromRequest(request, "auth.password.changed", {
+      organizationId: user.organizationId,
+      actorUserId: user.userId,
+      actorEmail: changed.rows[0].email
+    }));
+  });
   await revokeAllUserSessions(user.userId);
   const session = await createUserSession(user.userId, newPasswordHash);
   setSessionCookies(response, session.token, session.csrfToken);
@@ -276,16 +336,64 @@ adminRouter.get("/users", requireRole("owner"), async (request, response) => {
   response.json({ items: result.rows, total: Number(count.rows[0]?.total ?? 0), limit: query.limit, offset: query.offset });
 });
 
+adminRouter.get("/audit-events", requireRole("owner"), async (request, response) => {
+  const query = z.object({
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+    before: z.string().max(160).optional()
+  }).parse(request.query);
+  const auth = authContext(request);
+  let result;
+  if (query.before) {
+    let decoded = "";
+    try {
+      decoded = Buffer.from(query.before, "base64url").toString("utf8");
+    } catch {
+      throw new HttpError(400, "Audit cursor is invalid.");
+    }
+    const separator = decoded.lastIndexOf("\n");
+    const createdAt = decoded.slice(0, separator);
+    const id = decoded.slice(separator + 1);
+    if (separator < 1 || !Number.isFinite(Date.parse(createdAt)) || !/^\d+$/.test(id)) {
+      throw new HttpError(400, "Audit cursor is invalid.");
+    }
+    result = await pool.query(
+      "SELECT id::text, event_type, actor_user_id, actor_email, target_user_id, target_email, request_id, source_ip, user_agent, details, created_at, created_at::text AS cursor_created_at\n" +
+      "FROM audit_events WHERE organization_id = $1 AND (created_at, id) < ($2::timestamptz, $3::bigint)\n" +
+      "ORDER BY created_at DESC, id DESC LIMIT $4",
+      [auth.organizationId, createdAt, id, query.limit + 1]
+    );
+  } else {
+    result = await pool.query(
+      "SELECT id::text, event_type, actor_user_id, actor_email, target_user_id, target_email, request_id, source_ip, user_agent, details, created_at, created_at::text AS cursor_created_at\n" +
+      "FROM audit_events WHERE organization_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2",
+      [auth.organizationId, query.limit + 1]
+    );
+  }
+  const hasMore = result.rows.length > query.limit;
+  const items = result.rows.slice(0, query.limit);
+  const last = items.at(-1) as { id: string; cursor_created_at: string } | undefined;
+  const nextCursor = hasMore && last
+    ? Buffer.from(last.cursor_created_at + "\n" + last.id).toString("base64url")
+    : null;
+  response.json({ items, next_cursor: nextCursor });
+});
+
 adminRouter.post("/users", requireRole("owner"), async (request, response) => {
   const auth = authContext(request);
   const input = userInputSchema.parse(request.body);
+  const userId = randomUUID();
+  const email = input.email.toLowerCase();
   try {
-    const result = await pool.query<{ id: string; email: string; role: string; active: boolean; created_at: Date }>(
-      "INSERT INTO users (id, organization_id, email, password_hash, role) VALUES ($1, $2, $3, $4, $5)\n" +
-      "RETURNING id, email, role, active, created_at",
-      [randomUUID(), auth.organizationId, input.email.toLowerCase(), await hashPassword(input.password), input.role]
-    );
-    response.status(201).json(result.rows[0]);
+    const passwordHash = await hashPassword(input.password);
+    const user = await auditedMutation(request, auth, "workspace.member.created", async (client) => {
+      const result = await client.query<{ id: string; email: string; role: string; active: boolean; created_at: Date }>(
+        "INSERT INTO users (id, organization_id, email, password_hash, role) VALUES ($1, $2, $3, $4, $5)\n" +
+        "RETURNING id, email, role, active, created_at",
+        [userId, auth.organizationId, email, passwordHash, input.role]
+      );
+      return result.rows[0]!;
+    }, { role: input.role }, (created) => ({ targetUserId: created.id, targetEmail: created.email }));
+    response.status(201).json(user);
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "23505") {
       throw new HttpError(409, "An account with this email already exists.");
@@ -299,39 +407,39 @@ adminRouter.patch("/users/:userId", requireRole("owner"), async (request, respon
   const userId = z.string().uuid().parse(request.params.userId);
   if (userId === auth.userId) throw new HttpError(400, "You cannot disable your own account.");
   const input = userStatusSchema.parse(request.body);
-  const result = await pool.query<{ id: string; email: string; role: string; active: boolean }>(
-    "UPDATE users SET active = $3 WHERE id = $1 AND organization_id = $2 AND role <> 'owner'\n" +
-    "RETURNING id, email, role, active",
-    [userId, auth.organizationId, input.active]
-  );
-  if (result.rowCount === 0) {
-    const existing = await pool.query<{ role: string }>("SELECT role FROM users WHERE id = $1 AND organization_id = $2", [userId, auth.organizationId]);
+  const user = await auditedMutation(request, auth, input.active ? "workspace.member.enabled" : "workspace.member.disabled", async (client) => {
+    const result = await client.query<{ id: string; email: string; role: string; active: boolean }>(
+      "UPDATE users SET active = $3 WHERE id = $1 AND organization_id = $2 AND role <> 'owner'\n" +
+      "RETURNING id, email, role, active",
+      [userId, auth.organizationId, input.active]
+    );
+    if (result.rows[0]) return result.rows[0];
+    const existing = await client.query<{ role: string }>("SELECT role FROM users WHERE id = $1 AND organization_id = $2", [userId, auth.organizationId]);
     if (existing.rowCount === 0) throw new HttpError(404, "User not found.");
     throw new HttpError(400, "The workspace owner account cannot be disabled here.");
-  }
+  }, { active: input.active }, (updated) => ({ targetUserId: updated.id, targetEmail: updated.email }));
   if (!input.active) await revokeAllUserSessions(userId);
-  response.json(result.rows[0]);
+  response.json(user);
 });
 
 adminRouter.delete("/users/:userId", requireRole("owner"), async (request, response) => {
   const auth = authContext(request);
   const userId = z.string().uuid().parse(request.params.userId);
   if (userId === auth.userId) throw new HttpError(400, "You cannot remove your own account.");
-  const disabled = await pool.query(
-    "UPDATE users SET active = false WHERE id = $1 AND organization_id = $2 AND role <> 'owner' RETURNING id",
-    [userId, auth.organizationId]
-  );
-  if (disabled.rowCount === 0) {
-    const existing = await pool.query("SELECT 1 FROM users WHERE id = $1 AND organization_id = $2", [userId, auth.organizationId]);
-    if (existing.rowCount === 0) throw new HttpError(404, "Workspace member not found.");
-    throw new HttpError(400, "The workspace owner account cannot be removed.");
-  }
-  await revokeAllUserSessions(userId);
-  const result = await pool.query(
-    "DELETE FROM users WHERE id = $1 AND organization_id = $2 AND role <> 'owner' RETURNING id",
-    [userId, auth.organizationId]
-  );
-  if (result.rowCount === 0) throw new HttpError(409, "Workspace member changed while being removed. Refresh and retry.");
+  const result = await auditedMutation(request, auth, "workspace.member.removed", async (client) => {
+    const existing = await client.query<{ id: string; email: string; role: string }>(
+      "SELECT id, email, role FROM users WHERE id = $1 AND organization_id = $2 FOR UPDATE",
+      [userId, auth.organizationId]
+    );
+    const member = existing.rows[0];
+    if (!member) throw new HttpError(404, "Workspace member not found.");
+    if (member.role === "owner") throw new HttpError(400, "The workspace owner account cannot be removed.");
+    const sessions = await client.query<{ token_hash: string }>("DELETE FROM user_sessions WHERE user_id = $1 RETURNING token_hash", [userId]);
+    const deleted = await client.query("DELETE FROM users WHERE id = $1 AND organization_id = $2 RETURNING id", [userId, auth.organizationId]);
+    if (deleted.rowCount === 0) throw new HttpError(409, "Workspace member changed while being removed. Refresh and retry.");
+    return { member, sessionHashes: sessions.rows.map((session) => session.token_hash) };
+  }, {}, (removed) => ({ targetUserId: removed.member.id, targetEmail: removed.member.email }));
+  await invalidateSessionTokenHashes(result.sessionHashes, userId);
   response.status(204).end();
 });
 
@@ -339,13 +447,16 @@ adminRouter.post("/users/:userId/password", requireRole("owner"), async (request
   const auth = authContext(request);
   const userId = z.string().uuid().parse(request.params.userId);
   const input = z.object({ password: z.string().min(14).max(1024) }).strict().parse(request.body);
-  const result = await pool.query("UPDATE users SET password_hash = $3 WHERE id = $1 AND organization_id = $2 AND role <> 'owner' RETURNING id", [
-    userId,
-    auth.organizationId,
-    await hashPassword(input.password)
-  ]);
-  if (result.rowCount === 0) throw new HttpError(404, "Workspace member not found.");
-  await revokeAllUserSessions(userId);
+  const passwordHash = await hashPassword(input.password);
+  const updated = await auditedMutation(request, auth, "workspace.member.password_reset", async (client) => {
+    const result = await client.query<{ id: string; email: string }>(
+      "UPDATE users SET password_hash = $3 WHERE id = $1 AND organization_id = $2 AND role <> 'owner' RETURNING id, email",
+      [userId, auth.organizationId, passwordHash]
+    );
+    if (!result.rows[0]) throw new HttpError(404, "Workspace member not found.");
+    return result.rows[0];
+  }, {}, (user) => ({ targetUserId: user.id, targetEmail: user.email }));
+  await revokeAllUserSessions(updated.id);
   response.status(204).end();
 });
 

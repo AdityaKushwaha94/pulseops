@@ -1,4 +1,4 @@
-const state = { overview: null, servers: [], serverTotal: 0, serverOffset: 0, serverLimit: 50, serverQuery: "", alerts: [], settings: null, users: [], userTotal: 0, userOffset: 0, userLimit: 50, userQuery: "", series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
+const state = { overview: null, servers: [], serverTotal: 0, serverOffset: 0, serverLimit: 50, serverQuery: "", alerts: [], settings: null, users: [], userTotal: 0, userOffset: 0, userLimit: 50, userQuery: "", auditEvents: [], auditCursor: null, auditLoading: false, series: {}, range: "1h", page: "overview", editing: null, enrollment: null };
 let hasLoaded = false;
 let isAuthenticated = false;
 let currentUser = null;
@@ -222,8 +222,56 @@ function renderWorkspaceUsers() {
   $("#user-next").disabled = state.userOffset + state.userLimit >= state.userTotal;
 }
 
+function renderSecurityAudit() {
+  const panel = $("#security-audit-panel");
+  if (currentUser?.role !== "owner") {
+    panel.classList.add("hidden");
+    return;
+  }
+  panel.classList.remove("hidden");
+  const names = {
+    "auth.login.succeeded": "Signed in",
+    "auth.login.failed": "Failed sign-in",
+    "auth.logout.succeeded": "Signed out",
+    "auth.password.changed": "Changed password",
+    "auth.password.change_failed": "Failed password change",
+    "workspace.owner.bootstrapped": "Created workspace owner",
+    "workspace.member.created": "Added member",
+    "workspace.member.enabled": "Enabled member",
+    "workspace.member.disabled": "Disabled member",
+    "workspace.member.removed": "Removed member",
+    "workspace.member.password_reset": "Reset member password"
+  };
+  $("#security-audit-events").innerHTML = state.auditEvents.map(event => {
+    const actor = event.actor_email || "Unauthenticated";
+    const target = event.target_email || (event.event_type === "auth.login.failed" ? "Unknown account" : "—");
+    return `<tr><td>${safe(new Date(event.created_at).toLocaleString())}</td><td>${safe(names[event.event_type] || event.event_type)}</td><td>${safe(actor)}</td><td>${safe(target)}</td><td>${safe(event.source_ip || "—")}</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted-label">No security activity recorded yet.</td></tr>`;
+  $("#audit-summary").textContent = state.auditLoading ? "Loading activity…" : `${state.auditEvents.length} recent events`;
+  $("#audit-older").disabled = state.auditLoading || !state.auditCursor;
+  $("#audit-refresh").disabled = state.auditLoading;
+}
+
+async function loadAuditEvents(append = false) {
+  if (!isAuthenticated || currentUser?.role !== "owner" || state.auditLoading) return;
+  state.auditLoading = true;
+  renderSecurityAudit();
+  try {
+    const query = new URLSearchParams({ limit: "25" });
+    if (append && state.auditCursor) query.set("before", state.auditCursor);
+    const result = await api("/api/audit-events?" + query.toString());
+    state.auditEvents = append ? [...state.auditEvents, ...result.items] : result.items;
+    state.auditCursor = result.next_cursor;
+  } catch (error) {
+    toast(`Could not load security activity: ${error.message}`, true);
+  } finally {
+    state.auditLoading = false;
+    renderSecurityAudit();
+  }
+}
+
 function render() {
-  renderStats(); renderServerPages(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings(); renderWorkspaceUsers();
+  renderStats(); renderServerPages(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings(); renderWorkspaceUsers(); renderSecurityAudit();
   document.body.dataset.role = currentUser?.role || "";
   const canManage = currentUser?.role === "owner" || currentUser?.role === "admin";
   $$('[data-action="add-server"], [data-action="edit-server"], [data-action="delete-server"], [data-action="ack-alert"]').forEach(button => {
@@ -270,6 +318,7 @@ function switchPage(page) {
   $$(".page").forEach(section => section.classList.toggle("active", section.id === `page-${page}`));
   $$(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.page === page));
   $("#page-crumb").textContent = ({ overview: "Overview", servers: "Servers", alerts: "Alerts", settings: "Settings" })[page] || "Overview";
+  if (page === "settings" && currentUser?.role === "owner") void loadAuditEvents();
 }
 
 function openServerForm(server = null) {
@@ -508,6 +557,8 @@ $("#server-form").addEventListener("submit", handleServerSubmit);
 $("#threshold-form").addEventListener("submit", saveThresholds);
 $("#user-form").addEventListener("submit", addWorkspaceUser);
 $("#password-form").addEventListener("submit", changePassword);
+$("#audit-refresh").addEventListener("click", () => void loadAuditEvents());
+$("#audit-older").addEventListener("click", () => void loadAuditEvents(true));
 let serverSearchTimer;
 $("#server-search").addEventListener("input", event => {
   clearTimeout(serverSearchTimer);
