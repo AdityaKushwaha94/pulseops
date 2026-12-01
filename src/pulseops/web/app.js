@@ -69,7 +69,7 @@ function serverRow(server, actions = false) {
     <td>${safe(server.region)}</td><td>${statusBadge(status)}</td>
     <td>${metricCell(m.cpu)}</td><td>${metricCell(m.memory)}</td><td>${metricCell(m.disk)}</td>
     <td>${safe(ago(server.last_seen))}</td>
-    ${actions ? `<td><div class="row-actions"><button class="small-action" data-action="edit-server" data-id="${safe(server.id)}">Edit</button><button class="small-action danger" data-action="delete-server" data-id="${safe(server.id)}">Remove</button></div></td>` : ""}
+    ${actions ? `<td><div class="row-actions"><button class="small-action" data-action="edit-server" data-id="${safe(server.id)}">Edit</button><button class="small-action" data-action="rotate-agent-token" data-id="${safe(server.id)}">Rotate token</button><button class="small-action danger" data-action="delete-server" data-id="${safe(server.id)}">Remove</button></div></td>` : ""}
   </tr>`;
 }
 
@@ -240,11 +240,12 @@ function renderSecurityAudit() {
     "workspace.member.enabled": "Enabled member",
     "workspace.member.disabled": "Disabled member",
     "workspace.member.removed": "Removed member",
-    "workspace.member.password_reset": "Reset member password"
+    "workspace.member.password_reset": "Reset member password",
+    "server.agent_token.rotated": "Rotated agent token"
   };
   $("#security-audit-events").innerHTML = state.auditEvents.map(event => {
     const actor = event.actor_email || "Unauthenticated";
-    const target = event.target_email || (event.event_type === "auth.login.failed" ? "Unknown account" : "—");
+    const target = event.target_email || event.details?.server_name || (event.event_type === "auth.login.failed" ? "Unknown account" : "—");
     return `<tr><td>${safe(new Date(event.created_at).toLocaleString())}</td><td>${safe(names[event.event_type] || event.event_type)}</td><td>${safe(actor)}</td><td>${safe(target)}</td><td>${safe(event.source_ip || "—")}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="muted-label">No security activity recorded yet.</td></tr>`;
   $("#audit-summary").textContent = state.auditLoading ? "Loading activity…" : `${state.auditEvents.length} recent events`;
@@ -274,7 +275,7 @@ function render() {
   renderStats(); renderServerPages(); renderHealth(); renderChart(); renderRecentAlerts(); renderFullAlerts(); renderSettings(); renderWorkspaceUsers(); renderSecurityAudit();
   document.body.dataset.role = currentUser?.role || "";
   const canManage = currentUser?.role === "owner" || currentUser?.role === "admin";
-  $$('[data-action="add-server"], [data-action="edit-server"], [data-action="delete-server"], [data-action="ack-alert"]').forEach(button => {
+  $$('[data-action="add-server"], [data-action="edit-server"], [data-action="rotate-agent-token"], [data-action="delete-server"], [data-action="ack-alert"]').forEach(button => {
     button.classList.toggle("hidden", !canManage);
   });
   $("#nav-server-count").textContent = state.overview?.total_servers || 0;
@@ -344,12 +345,25 @@ async function handleServerSubmit(event) {
       state.enrollment = await api("/api/servers", { method: "POST", body: JSON.stringify(payload) });
       state.serverOffset = Math.floor(state.serverTotal / state.serverLimit) * state.serverLimit;
       $("#server-dialog").close();
-      $("#token-server-id").textContent = state.enrollment.id;
-      $("#agent-token").textContent = state.enrollment.agent_token;
-      $("#token-dialog").showModal();
+      showAgentToken(state.enrollment, false);
     }
     await loadData(true);
   } catch (error) { toast(error.message, true); }
+}
+
+function showAgentToken(enrollment, rotated) {
+  state.enrollment = enrollment;
+  $("#token-server-id").textContent = enrollment.id;
+  $("#agent-token").textContent = enrollment.agent_token;
+  $("#token-dialog-eyebrow").textContent = rotated ? "TOKEN ROTATED" : "AGENT ENROLLMENT";
+  $("#token-dialog-title").textContent = rotated ? "Agent token rotated" : "Server added";
+  $("#token-dialog-description").textContent = rotated
+    ? "The previous token stopped working. Update the monitored host now."
+    : "Copy this token now. It will not be shown again.";
+  $("#token-dialog-hint").innerHTML = rotated
+    ? 'Replace the token in <code>.pulseops-agent-token</code> on the monitored host, keep owner-only file permissions, then restart the agent. Never put the token in shell history or a command argument.'
+    : 'On the monitored host, save the token to <code>.pulseops-agent-token</code> with owner-only permissions, install the Node agent, then run the copied command. Never put the token in shell history or a command argument.';
+  $("#token-dialog").showModal();
 }
 
 async function handleClick(event) {
@@ -372,6 +386,15 @@ async function handleClick(event) {
       }
       catch (error) { toast(error.message, true); }
     }
+  }
+  if (action.dataset.action === "rotate-agent-token") {
+    const server = state.servers.find(item => item.id === action.dataset.id);
+    if (!server || !confirm(`Rotate the agent token for ${server.name}? Its current agent will stop sending metrics until you replace the token file and restart the agent.`)) return;
+    try {
+      const enrollment = await api(`/api/servers/${server.id}/rotate-token`, { method: "POST" });
+      showAgentToken(enrollment, true);
+      await loadData(true);
+    } catch (error) { toast(error.message, true); }
   }
   if (action.dataset.action === "ack-alert") {
     try { await api(`/api/alerts/${action.dataset.id}/ack`, { method: "POST" }); toast("Alert acknowledged"); await loadData(true); }
@@ -604,6 +627,11 @@ $("#copy-command").addEventListener("click", async () => {
   const command = "node dist/agent.js --url " + location.origin + " --server-id " + state.enrollment.id + " --token-file ./.pulseops-agent-token";
   try { await navigator.clipboard.writeText(command); toast("Agent command copied"); }
   catch { toast("Copy unavailable — select and copy the command from the token panel", true); }
+});
+$("#token-dialog").addEventListener("close", () => {
+  state.enrollment = null;
+  $("#token-server-id").textContent = "";
+  $("#agent-token").textContent = "";
 });
 $(".banner-close").addEventListener("click", () => { sessionStorage.setItem("hide-demo", "1"); $("#demo-banner").classList.add("hidden"); });
 $$("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
