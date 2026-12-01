@@ -57,7 +57,7 @@ Save the enrollment token in a file named .pulseops-agent-token beside the check
 
     node dist/agent.js --url https://PULSEOPS_HOST --server-id SERVER_ID --token-file ./.pulseops-agent-token
 
-The agent samples every 15 seconds by default, uses bounded request timeouts and exponential backoff, and requires HTTPS outside localhost. Use a service manager to restart it after host reboots. Never put enrollment tokens in command arguments, shell history, logs, or source control.
+The agent samples every 15 seconds by default, uses bounded request timeouts and exponential backoff, and requires HTTPS outside localhost. Use a service manager to restart it after host reboots. Owners and administrators can rotate a server's token from the fleet table; rotation invalidates the previous token immediately, so replace the host's token file and restart that agent before it can send metrics again. Never put enrollment tokens in command arguments, shell history, logs, or source control.
 
 ## API contract
 
@@ -66,6 +66,7 @@ The agent samples every 15 seconds by default, uses bounded request timeouts and
 - GET /api/health is a minimal public health response.
 - POST /api/v1/ingest/:serverId accepts a validated agent sample in X-Agent-Token.
 - Management routes under /api require an active workspace account and a valid browser session.
+- POST /api/servers/:serverId/rotate-token invalidates the previous agent credential and returns the replacement once.
 - GET /api/audit-events returns the owner-visible security activity history using cursor pagination.
 - GET /api/events streams dashboard refresh signals for alert transitions.
 
@@ -81,7 +82,9 @@ The importer opens SQLite read-only and transfers servers, metric history, alert
 
 ## Data and retention
 
-Metric rows use UTC timestamps in daily PostgreSQL partitions. A dedicated maintenance process creates future partitions and drops daily partitions older than 31 days. Security activity records cover sign-ins, sign-outs, password changes, and member lifecycle actions; they are visible to the workspace owner and removed after 365 days. Passwords, session cookies, and agent tokens are never stored in the audit record. Keep PostgreSQL backups and point-in-time recovery enabled in production. Changing either retention period requires a reviewed migration and a storage-capacity plan.
+The migration runner serializes deployments with a PostgreSQL advisory lock, records a SHA-256 checksum for each applied SQL file, and refuses to start if an applied migration was changed or removed. Add a new forward migration for schema changes. On the first run after checksum tracking is introduced, older migration records without checksums are initialized from the checked-out files and logged as legacy backfills.
+
+Metric rows use UTC timestamps in daily PostgreSQL partitions. A dedicated maintenance process creates future partitions and drops daily partitions older than 31 days. Security activity records cover sign-ins, sign-outs, password changes, member lifecycle actions, and agent-token rotations; they are visible to the workspace owner and removed after 365 days. Passwords, session cookies, and agent tokens are never stored in the audit record. Keep PostgreSQL backups and point-in-time recovery enabled in production. Changing either retention period requires a reviewed migration and a storage-capacity plan.
 
 Database queries use parameter binding, a bounded pool, request/query timeouts, and indexes that match the fleet and time-range access paths. For deployments with many API replicas, connect through a managed PostgreSQL pooler and size total connections against the database plan.
 
@@ -94,6 +97,8 @@ The local Compose file is a single-host starting point. A production deployment 
 - a highly available Redis deployment for shared rate limits, cache, and event fanout;
 - a separate single logical maintenance worker (the database advisory lock prevents duplicate partition jobs);
 - a trusted proxy configuration, secret manager, and alerting on readiness, database saturation, Redis failures, ingestion latency, and dropped agent samples.
+
+Use the [production runbook](docs/production-runbook.md) for rollout, database connection budgeting, backup/restore drills, 5,000-session capacity acceptance, and incident response.
 
 This repository sets a target of 5,000 simultaneous dashboard users. The API supports individual owner, administrator, and viewer accounts with records scoped to the default workspace, but that capacity is not certified by the local Compose setup. Workspace creation, SSO, MFA, and verified email are still open. Run the load profile against production-sized API, Redis, and PostgreSQL resources before making a capacity claim.
 

@@ -509,6 +509,27 @@ adminRouter.post("/servers", requireRole("owner", "admin"), async (request, resp
   response.status(201).json({ id, ...input, agent_token: agentToken });
 });
 
+adminRouter.post("/servers/:serverId/rotate-token", requireRole("owner", "admin"), async (request, response) => {
+  const auth = authContext(request);
+  const serverId = z.string().min(1).max(100).parse(request.params.serverId);
+  const agentToken = randomBytes(32).toString("base64url");
+  const server = await inTransaction(async (client) => {
+    const updated = await client.query<{ id: string; name: string }>(
+      "UPDATE servers SET token_hash = $3 WHERE id = $1 AND organization_id = $2 RETURNING id, name",
+      [serverId, auth.organizationId, hashAgentToken(agentToken)]
+    );
+    const row = updated.rows[0];
+    if (!row) throw new HttpError(404, "Server not found.");
+    await insertAuditEvent(client, auditEventFromRequest(request, "server.agent_token.rotated", {
+      organizationId: auth.organizationId,
+      actorUserId: auth.userId,
+      actorEmail: auth.email
+    }, { server_id: row.id, server_name: row.name }));
+    return row;
+  });
+  response.json({ id: server.id, agent_token: agentToken });
+});
+
 adminRouter.put("/servers/:serverId", requireRole("owner", "admin"), async (request, response) => {
   const auth = authContext(request);
   const input = serverInputSchema.parse(request.body);
