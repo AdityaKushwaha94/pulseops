@@ -81,6 +81,8 @@ The importer opens SQLite read-only and transfers servers, metric history, alert
 
 ## Data and retention
 
+The migration runner serializes deployments with a PostgreSQL advisory lock, records a SHA-256 checksum for each applied SQL file, and refuses to start if an applied migration was changed or removed. Add a new forward migration for schema changes. On the first run after checksum tracking is introduced, older migration records without checksums are initialized from the checked-out files and logged as legacy backfills.
+
 Metric rows use UTC timestamps in daily PostgreSQL partitions. A dedicated maintenance process creates future partitions and drops daily partitions older than 31 days. Security activity records cover sign-ins, sign-outs, password changes, and member lifecycle actions; they are visible to the workspace owner and removed after 365 days. Passwords, session cookies, and agent tokens are never stored in the audit record. Keep PostgreSQL backups and point-in-time recovery enabled in production. Changing either retention period requires a reviewed migration and a storage-capacity plan.
 
 Database queries use parameter binding, a bounded pool, request/query timeouts, and indexes that match the fleet and time-range access paths. For deployments with many API replicas, connect through a managed PostgreSQL pooler and size total connections against the database plan.
