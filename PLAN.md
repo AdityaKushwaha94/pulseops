@@ -28,4 +28,4 @@ Support 5,000 simultaneous authenticated dashboard connections across multiple A
 - TypeScript type checking and production build pass locally; no deployment services or production load run are available in this workspace.
 - The workspace model currently provisions one default organization. Workspace creation and cross-workspace administration are not exposed in the UI.
 - The 5,000-user load profile covers authenticated API polling and one SSE connection per user, but the capacity objective remains unverified until the profile runs against representative infrastructure and its results are recorded.
-- Add SSO or MFA, email verification, account recovery, workspace provisioning, backup/restore drills, and production deployment manifests before treating this as a complete customer-facing service.
+- Add SSO or MFA, email verification, account recovery, workspace provisioning, backup/restore drills, and production deployment manifests before treating this as a complete customer-facing service. The operations runbook defines the drill and load acceptance procedures; they still need to be executed and recorded against production-sized infrastructure.
