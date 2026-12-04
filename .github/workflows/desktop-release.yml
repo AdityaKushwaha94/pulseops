@@ -1,0 +1,79 @@
+name: Desktop release
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate release source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - name: Verify release tag
+        run: node scripts/check-desktop-release-tag.mjs
+      - run: npm ci
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run config:check
+      - name: Check desktop JavaScript syntax
+        run: node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/connect.js
+
+  package:
+    name: Package ${{ matrix.platform }} client
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+          - os: macos-latest
+            platform: mac
+          - os: ubuntu-latest
+            platform: linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Build installer
+        run: npm run desktop:dist -- --${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulseops-${{ matrix.platform }}
+          path: release/desktop/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish desktop release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pulseops-*
+          path: release-assets
+      - name: Generate SHA-256 manifest
+        run: node scripts/create-desktop-checksums.mjs release-assets
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release-assets/*/* release-assets/SHA256SUMS.txt --verify-tag --generate-notes
