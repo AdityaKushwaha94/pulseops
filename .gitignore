@@ -12,6 +12,7 @@ ops/load/user-credentials*.json*
 # Node and TypeScript build output
 node_modules/
 dist/
+release/
 coverage/
 .nyc_output/
 .tsbuildinfo

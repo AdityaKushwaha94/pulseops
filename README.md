@@ -46,6 +46,14 @@ In another terminal, start the API:
 
 For an existing database with accounts, the bootstrap email and password can remain unset. If it has no accounts, startup fails until both bootstrap values are set.
 
+## Desktop client
+
+PulseOps includes an Electron desktop client for Windows, macOS, and Linux. It connects to an existing PulseOps deployment; it does not bundle PostgreSQL, Redis, or the API. Install and run the server stack separately using the steps above, then open the client and enter its HTTPS address. For local development, `http://localhost:8000` is also accepted.
+
+To run the desktop client from a checkout, install dependencies with `npm ci` and use `npm run desktop`. To package the current operating system, run `npm run desktop:dist`; installers are written to `release/desktop`. `npm run desktop:dir` creates an unpacked application for local packaging checks. CI release builds are described in [docs/desktop-app.md](docs/desktop-app.md).
+
+The client stores the selected server address in its per-user application data directory. It does not save account passwords. Sign-in uses the existing PulseOps session flow. Only HTTPS endpoints are accepted for remote servers; plain HTTP is restricted to loopback addresses. The dashboard window blocks cross-origin navigation, popups, embedded web views, and browser permissions.
+
 ## Enroll a monitored host
 
 Add a server in the dashboard and copy its one-time agent token. On the host, install Node.js 22.13 or newer and check out this repository. Build the agent once:

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d9366">
+  <title>Connect to PulseOps</title>
+  <link rel="stylesheet" href="pulseops://app/connect.css">
+  <script src="pulseops://app/connect.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <div class="brand" aria-label="PulseOps">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M3 17h7l3-9 6 17 3-8h7"/></svg></span>
+      <span>pulse<span class="brand-light">ops</span></span>
+    </div>
+    <p class="eyebrow">DESKTOP CLIENT</p>
+    <h1>Connect to your PulseOps server</h1>
+    <p class="intro">Enter the address of your organization’s PulseOps deployment. Your sign-in stays with that server.</p>
+    <form id="connect-form">
+      <label for="server-url">Server address</label>
+      <input id="server-url" name="server-url" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://pulseops.example.com" required maxlength="2048">
+      <p class="hint">Use HTTPS for remote servers. HTTP is accepted only for localhost during local development.</p>
+      <p class="trust-note">Connect only to a PulseOps server you trust. The desktop client does not store your password.</p>
+      <p id="connection-error" class="error" role="alert" hidden></p>
+      <button id="connect-button" type="submit">Connect to PulseOps <span aria-hidden="true">→</span></button>
+    </form>
+  </main>
+</body>
+</html>
