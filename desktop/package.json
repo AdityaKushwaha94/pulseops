@@ -1,0 +1,8 @@
+{
+  "name": "pulseops-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "author": "PulseOps",
+  "description": "Secure desktop client for a PulseOps monitoring service",
+  "main": "main.cjs"
+}
