@@ -5,6 +5,7 @@ import * as apps from "./apps";
 import * as scan from "./scan";
 import * as health from "./health";
 import { checkForUpdates } from "./updater";
+import { buildFacts, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -402,6 +403,23 @@ const readOnlyOps: Record<string, Handler> = {
   auditLog: () => store?.auditLog() ?? [],
   largeFiles: scan.largeFiles,
   duplicates: scan.duplicates,
+  insights: async ({ model }: OpMap["insights"]["args"]): Promise<OpMap["insights"]["result"]> => {
+    if (!sampler) throw new Error("Local monitoring is unavailable.");
+    const snapshot = sampler.snapshot();
+    const [processes, report, models] = await Promise.all([ops.processes(), health.healthReport(), localModels()]);
+    const input: InsightInput = { host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks };
+    const { facts } = buildFacts(input);
+    if (model && models.includes(String(model))) {
+      try {
+        const text = await summarizeWithModel(String(model), facts);
+        audit("insights.model", `${model}`);
+        return { source: "model", model: String(model), text, facts, models, note: "" };
+      } catch (error) {
+        return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: `The local model failed (${error instanceof Error ? error.message : "unknown error"}). Showing the built-in summary.` };
+      }
+    }
+    return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: "" };
+  },
   health: () => health.healthReport(),
   checkUpdates: () => health.checkUpdates(),
   apps: () => apps.listApps(),

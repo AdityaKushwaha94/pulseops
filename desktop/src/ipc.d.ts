@@ -89,3 +89,7 @@ interface OpMap {
   checkUpdates: { args: Record<string, never>; result: { supported: boolean; updates: string[]; note: string } };
   openSecuritySettings: { args: { id: string }; result: { opened: true } };
 }
+
+interface OpMap {
+  insights: { args: { model?: string | null }; result: { source: "rules" | "model"; model: string; text: string; facts: string; models: string[]; note: string } };
+}
