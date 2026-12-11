@@ -257,7 +257,7 @@ api.onSample(({ point }) => {
 
 function liveSpeedPanel(): HTMLElement {
   const box = (label: string, id: string, cls: string): HTMLElement => h("div", { class: "card-mini" }, h("span", { class: "muted" }, label), h("strong", { id, class: cls }, "…"));
-  return panel("Speed right now", "Measured from your network adapters, updated every 2 seconds", h("div", { class: "cards" }, box("Download", "live-down", "down"), box("Upload", "live-up", "up")));
+  return panel("Speed right now", "All traffic through your Wi-Fi or Ethernet, including your local network. Updated every 2 seconds.", h("div", { class: "cards" }, box("Download", "live-down", "down"), box("Upload", "live-up", "up")));
 }
 
 function usagePanel(usage: OpMap["dataUsage"]["result"]): HTMLElement {
@@ -333,7 +333,7 @@ function speedPanel(): HTMLElement {
     }).catch(() => { status.textContent = "The test could not finish. Check your connection."; }).finally(() => { run.disabled = false; });
   } }, icon("zap"), "Run speed test");
   draw();
-  return panel("Internet speed test", "Runs about 20 seconds, uses up to roughly 50 MB (less on slow connections) and contacts Cloudflare's public speed server only when you click. Nothing about you is sent.", h("div", { class: "toolbar" }, run, status), results, history);
+  return panel("Internet speed test", "Runs about 20 seconds, uses roughly 50 to 100 MB on a fast connection (less on a slow one) and contacts Cloudflare's public speed server only when you click. Nothing about you is sent.", h("div", { class: "toolbar" }, run, status), results, history);
 }
 
 /* ---------- Network ---------- */

@@ -65,9 +65,9 @@ The Overview picks the app using the most CPU and memory combined, and shows its
 
 ### Data used and speed
 
-The Network page shows download and upload speed right now, data used today, over 7 days, over 30 days and overall with a 14-day chart, data used by app (macOS), and an internet speed test. Totals come from the network adapters' byte counters and are saved in `history.db` per day, so they survive restarts, but only count while PulseOps is running. Per-app totals come from `nettop` once a minute and can be lower than the overall total.
+The Network page shows download and upload speed right now, data used today, over 7 days, over 30 days and overall with a 14-day chart, data used by app (macOS), and an internet speed test. Totals come from the network adapters' byte counters (all traffic through the main adapter, so they include local-network traffic and protocol overhead of about 10%) and are saved in `history.db` per day, so they survive restarts, but only count while PulseOps is running. Per-app totals come from `nettop` once a minute and can be lower than the overall total.
 
-The speed test runs only when you click it and confirm. It talks to Cloudflare's public speed server (`speed.cloudflare.com`), measures each direction for about 8 seconds, and uses up to roughly 50 MB (less on slow connections). Nothing about you or the computer is sent.
+The speed test runs only when you click it and confirm. It talks to Cloudflare's public speed server (`speed.cloudflare.com`), measures each direction for about 9 seconds over four separate connections (ignoring the first 1.5 seconds of ramp-up), and uses roughly 50 to 100 MB on a fast connection (less on a slow one). Nothing about you or the computer is sent.
 
 ## Build locally
 

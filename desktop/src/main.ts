@@ -563,7 +563,7 @@ const guardedOps: Record<string, Handler> = {
     return { opened: true };
   },
   async speedTest() {
-    if (!await askConfirm("Run an internet speed test?", "PulseOps will download and upload for about 8 seconds each (up to roughly 50 MB, less on a slow connection) with Cloudflare's public speed server (speed.cloudflare.com). Nothing about you or this computer is sent. Skip it on a metered connection.", "Run test")) return { cancelled: true };
+    if (!await askConfirm("Run an internet speed test?", "PulseOps will download and upload for about 9 seconds each (roughly 50 to 100 MB on a fast connection, less on a slow one) with Cloudflare's public speed server (speed.cloudflare.com). Nothing about you or this computer is sent. Skip it on a metered connection.", "Run test")) return { cancelled: true };
     audit("speedtest", "Cloudflare");
     return runSpeedTest();
   },
