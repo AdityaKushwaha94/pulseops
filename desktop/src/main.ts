@@ -1,5 +1,5 @@
 import os from "node:os";
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import * as ops from "./ops";
 import * as apps from "./apps";
 import * as scan from "./scan";
@@ -186,6 +186,8 @@ function createLocalWindow(): BrowserWindow {
   const localPage = `${appScheme}://app/local`;
   const window = new BrowserWindow(secureWindowOptions({
     title: "PulseOps",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0a0c0d" : "#f6f7f7",
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 16, y: 16 } } : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

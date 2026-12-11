@@ -5,114 +5,168 @@ const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => {
   if (!node) throw new Error(`Missing ${selector}`);
   return node;
 };
+const SVG_NS = "http://www.w3.org/2000/svg";
 type MetricKey = "cpu" | "memory" | "disk";
 const metricKeys: MetricKey[] = ["cpu", "memory", "disk"];
 const labels: Record<MetricKey, string> = { cpu: "CPU", memory: "Memory", disk: "Disk" };
+if (navigator.userAgent.includes("Mac")) document.body.classList.add("mac");
+$("#palette-kbd").textContent = navigator.userAgent.includes("Mac") ? "⌘K" : "Ctrl K";
+
 let chartPoints: SamplePoint[] | null = null;
 let rangeLabel = "Live";
 let rangeMs = 0;
 let state: LocalSnapshot = { host: null as unknown as LocalSnapshot["host"], thresholds: { cpu: 90, memory: 90, disk: 90 }, history: [], alerts: [] };
 
-function text<K extends keyof HTMLElementTagNameMap>(tag: K, value: string, className?: string): HTMLElementTagNameMap[K] {
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
-  node.textContent = value;
   if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
   return node;
 }
 
-function spark(values: number[], className: string): SVGSVGElement {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 120 32");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("class", `spark ${className}`);
-  if (values.length > 1) {
-    const step = 120 / (values.length - 1);
-    const points = values.map((v: number, i: number) => `${(i * step).toFixed(1)},${(30 - (Math.min(100, v) / 100) * 28).toFixed(1)}`);
-    const line = document.createElementNS(ns, "polyline");
-    line.setAttribute("points", points.join(" "));
-    svg.append(line);
-  }
-  return svg;
+function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, className?: string): SVGElementTagNameMap[K] {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  if (className) node.setAttribute("class", className);
+  return node;
 }
 
-function renderStats() {
+function spark(values: number[]): SVGSVGElement {
+  const w = 120, h = 34;
+  const root = svg("svg", { viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none" }, "spark");
+  if (values.length > 1) {
+    const step = w / (values.length - 1);
+    const pts = values.map((v, i) => `${(i * step).toFixed(1)},${(h - 3 - (Math.min(100, v) / 100) * (h - 6)).toFixed(1)}`);
+    root.append(svg("path", { d: `M0,${h} L${pts.join(" L")} L${w},${h} Z` }, "spark-area"), svg("polyline", { points: pts.join(" ") }, "spark-line"));
+  }
+  return root;
+}
+
+function renderStats(): void {
   const stats = $("#stats");
   const latest = state.history.at(-1);
   stats.replaceChildren();
   for (const key of metricKeys) {
-    const value: number | null = latest ? latest[key] : null;
-    const hot = value !== null && value > state.thresholds[key];
-    const card = text("article", "", `stat ${hot ? "hot" : ""}`);
-    card.append(text("p", labels[key], "stat-label"), text("strong", value === null ? "—" : `${value.toFixed(1)}%`, "stat-value"));
-    const bar = text("div", "", "bar");
-    const fill = text("i", "");
-    fill.style.width = `${value ?? 0}%`;
-    bar.append(fill);
-    card.append(bar, spark(state.history.slice(-60).map((p) => p[key]), key));
+    const value = latest ? latest[key] : null;
+    const limit = state.thresholds[key];
+    const hot = value !== null && value > limit;
+    const card = el("article", `stat ${hot ? "hot" : ""}`);
+    const top = el("div", "stat-top");
+    top.append(el("span", "stat-label", labels[key]), el("span", `chip ${hot ? "warn" : value !== null && value > limit * 0.8 ? "amber" : ""}`, hot ? "High" : value !== null && value > limit * 0.8 ? "Elevated" : "Normal"));
+    const big = el("div", "stat-value", value === null ? "—" : value.toFixed(1));
+    if (value !== null) big.append(el("small", "", "%"));
+    card.append(top, big, spark(state.history.slice(-60).map((p) => p[key])), el("div", "stat-foot", `Limit ${limit}%`));
     stats.append(card);
   }
-  const load = text("article", "", "stat");
-  load.append(text("p", "Load (1 min)", "stat-label"), text("strong", latest ? latest.load.toFixed(2) : "—", "stat-value"), text("p", state.host ? `${state.host.cpus} cores` : "", "stat-sub"));
+  const load = el("article", "stat");
+  const top = el("div", "stat-top");
+  top.append(el("span", "stat-label", "Load average"), el("span", "chip muted-chip", "1 min"));
+  load.append(top, el("div", "stat-value", latest ? latest.load.toFixed(2) : "—"), spark(state.history.slice(-60).map((p) => Math.min(100, (p.load / Math.max(1, state.host?.cpus ?? 1)) * 100))), el("div", "stat-foot", state.host ? `${state.host.cpus} cores` : ""));
   stats.append(load);
 }
 
-function renderChart() {
-  const svg = $("#chart");
-  svg.replaceChildren();
-  const ns = "http://www.w3.org/2000/svg";
-  for (const y of [0, 25, 50, 75, 100]) {
-    const line = document.createElementNS(ns, "line");
-    const py = 210 - (y / 100) * 200;
-    line.setAttribute("x1", "0"); line.setAttribute("x2", "800"); line.setAttribute("y1", String(py)); line.setAttribute("y2", String(py));
-    line.setAttribute("class", "grid-line");
-    svg.append(line);
-  }
-  const data = chartPoints ?? state.history;
-  if (data.length < 2) return;
-  const step = 800 / (data.length - 1);
-  for (const key of ["memory", "cpu"] as const) {
-    const path = document.createElementNS(ns, "polyline");
-    path.setAttribute("points", data.map((p, i) => `${(i * step).toFixed(1)},${(210 - (p[key] / 100) * 200).toFixed(1)}`).join(" "));
-    path.setAttribute("class", `series ${key}`);
-    path.setAttribute("vector-effect", "non-scaling-stroke");
-    svg.append(path);
-  }
-  const first = data[0];
-  const last = data.at(-1);
-  if (!first || !last) return;
-  const minutes = Math.max(1, Math.round((last.t - first.t) / 60000));
-  $("#chart-caption").textContent = chartPoints ? `${rangeLabel} on this computer, saved history` : `Last ${minutes} minute${minutes === 1 ? "" : "s"} on this computer`;
+function clock(t: number, withSeconds: boolean): string {
+  return new Date(t).toLocaleTimeString([], withSeconds ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
 }
 
-function renderAlerts() {
+function renderChart(): void {
+  const host = $("#chart");
+  const data = chartPoints ?? state.history;
+  host.replaceChildren();
+  const width = Math.max(320, host.clientWidth);
+  const height = 250;
+  if (data.length < 2) {
+    host.append(el("div", "empty-chart", "Collecting data…"));
+    $("#chart-caption").textContent = chartPoints ? `${rangeLabel}, saved history` : "Live";
+    return;
+  }
+  const left = 34, right = 8, top = 8, bottom = 22;
+  const pw = width - left - right;
+  const ph = height - top - bottom;
+  const first = data[0]!, last = data.at(-1)!;
+  const x = (i: number): number => left + (i / (data.length - 1)) * pw;
+  const y = (v: number): number => top + ph - (Math.min(100, Math.max(0, v)) / 100) * ph;
+  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, width, height });
+  const defs = svg("defs");
+  const gradient = svg("linearGradient", { id: "g-cpu", x1: 0, y1: 0, x2: 0, y2: 1 });
+  gradient.append(svg("stop", { offset: "0%", "stop-color": "var(--accent-line)", "stop-opacity": 0.28 }), svg("stop", { offset: "100%", "stop-color": "var(--accent-line)", "stop-opacity": 0 }));
+  defs.append(gradient);
+  root.append(defs);
+  for (const tick of [0, 25, 50, 75, 100]) {
+    root.append(svg("line", { x1: left, x2: width - right, y1: y(tick), y2: y(tick) }, "grid-line"));
+    const label = svg("text", { x: left - 8, y: y(tick) + 3.5, "text-anchor": "end" }, "axis");
+    label.textContent = `${tick}`;
+    root.append(label);
+  }
+  const span = last.t - first.t;
+  for (let i = 0; i < 5; i += 1) {
+    const label = svg("text", { x: left + (i / 4) * pw, y: height - 5, "text-anchor": i === 0 ? "start" : i === 4 ? "end" : "middle" }, "axis");
+    label.textContent = clock(first.t + (i / 4) * span, span < 3_600_000);
+    root.append(label);
+  }
+  const line = (key: MetricKey): string => data.map((p, i) => `${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join(" ");
+  root.append(svg("polygon", { points: `${left},${y(0)} ${line("cpu")} ${x(data.length - 1)},${y(0)}` }, "area-cpu"), svg("polyline", { points: line("memory") }, "series memory"), svg("polyline", { points: line("cpu") }, "series cpu"));
+  const cross = svg("line", { y1: top, y2: top + ph, x1: 0, x2: 0, visibility: "hidden" }, "cross");
+  const dotCpu = svg("circle", { r: 4, visibility: "hidden" }, "dot cpu");
+  const dotMem = svg("circle", { r: 4, visibility: "hidden" }, "dot memory");
+  root.append(cross, dotCpu, dotMem);
+  const tip = el("div", "tip");
+  host.append(root, tip);
+  root.addEventListener("pointermove", (event) => {
+    const rect = root.getBoundingClientRect();
+    const px = ((event.clientX - rect.left) / rect.width) * width;
+    const i = Math.max(0, Math.min(data.length - 1, Math.round(((px - left) / pw) * (data.length - 1))));
+    const p = data[i]!;
+    for (const node of [cross, dotCpu, dotMem]) node.setAttribute("visibility", "visible");
+    cross.setAttribute("x1", String(x(i))); cross.setAttribute("x2", String(x(i)));
+    dotCpu.setAttribute("cx", String(x(i))); dotCpu.setAttribute("cy", String(y(p.cpu)));
+    dotMem.setAttribute("cx", String(x(i))); dotMem.setAttribute("cy", String(y(p.memory)));
+    tip.replaceChildren();
+    const when = el("b", "", clock(p.t, true));
+    const row = (name: string, v: number): HTMLElement => { const r = el("div"); r.append(el("span", "", name), el("span", "", `${v.toFixed(1)}%`)); return r; };
+    tip.append(when, row("CPU", p.cpu), row("Memory", p.memory), row("Disk", p.disk));
+    tip.style.display = "block";
+    const tx = (x(i) / width) * rect.width;
+    tip.style.left = `${tx > rect.width - 150 ? tx - 140 : tx + 12}px`;
+  });
+  root.addEventListener("pointerleave", () => { tip.style.display = "none"; for (const node of [cross, dotCpu, dotMem]) node.setAttribute("visibility", "hidden"); });
+  const minutes = Math.max(1, Math.round(span / 60000));
+  $("#chart-caption").textContent = chartPoints ? `${rangeLabel}, saved history` : `Last ${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
+function renderAlerts(): void {
   const list = $("#alerts");
   list.replaceChildren();
   if (!state.alerts.length) {
-    list.append(text("li", "No alerts. This computer is within its limits.", "empty"));
+    const li = el("li", "empty");
+    li.append(el("span", "", "No alerts. This computer is within its limits."));
+    list.append(li);
     return;
   }
   for (const alert of state.alerts) {
-    const item = text("li", "", alert.resolvedAt ? "resolved" : "open");
-    const when = new Date(alert.openedAt).toLocaleTimeString();
-    item.append(text("strong", `${labels[alert.metric]} above ${alert.threshold}%`), text("span", `peak ${alert.peak.toFixed(1)}% · ${when} · ${alert.resolvedAt ? "resolved" : "active"}`));
-    list.append(item);
+    const li = el("li", alert.resolvedAt ? "resolved" : "open");
+    const body = el("div");
+    body.append(el("strong", "", `${labels[alert.metric]} above ${alert.threshold}%`), el("span", "", `Peak ${alert.peak.toFixed(1)}% at ${clock(alert.openedAt, true)}`));
+    li.append(el("i"), body, el("span", `chip ${alert.resolvedAt ? "" : "warn"}`, alert.resolvedAt ? "Resolved" : "Active"));
+    list.append(li);
   }
 }
 
-function renderHost() {
+function renderHost(): void {
   if (!state.host) return;
   $("#host-name").textContent = state.host.name;
-  const gb = (state.host.memoryBytes / 2 ** 30).toFixed(0);
-  $("#host-meta").textContent = `${state.host.platform} · ${state.host.arch} · ${state.host.cpus} cores · ${gb} GB`;
+  $("#host-meta").textContent = `${state.host.platform} · ${state.host.arch} · ${state.host.cpus} cores · ${(state.host.memoryBytes / 2 ** 30).toFixed(0)} GB`;
 }
 
-function render() { renderHost(); renderStats(); renderChart(); renderAlerts(); }
+function render(): void { renderHost(); renderStats(); renderChart(); renderAlerts(); }
 
+const themeIcons: Record<string, string> = { auto: "#i-auto", light: "#i-sun", dark: "#i-moon" };
 function applyTheme(mode: string): void {
-  if (mode === "light" || mode === "dark") document.documentElement.dataset.theme = mode;
-  else delete document.documentElement.dataset.theme;
-  $("#theme").textContent = mode === "dark" ? "Dark" : mode === "light" ? "Light" : "Auto";
+  if (mode === "light" || mode === "dark") document.documentElement.dataset["theme"] = mode;
+  else delete document.documentElement.dataset["theme"];
+  const button = $("#theme");
+  button.querySelector("use")?.setAttribute("href", themeIcons[mode] ?? "#i-auto");
+  button.title = `Theme: ${mode}. Click to change.`;
 }
 const modes = ["auto", "light", "dark"];
 let mode = localStorage.getItem("pulseops-theme") || "auto";
@@ -122,6 +176,7 @@ $("#theme").addEventListener("click", () => {
   localStorage.setItem("pulseops-theme", mode);
   applyTheme(mode);
 });
+
 async function loadRange(): Promise<void> {
   if (!rangeMs) { chartPoints = null; renderChart(); return; }
   try {
@@ -142,6 +197,7 @@ $("#ranges").addEventListener("click", (event) => {
   void loadRange();
 });
 setInterval(() => { if (rangeMs) void loadRange(); }, 30_000);
+new ResizeObserver(() => { if (document.querySelector("#tab-overview.active")) renderChart(); }).observe($("#chart"));
 
 $("#server").addEventListener("click", () => api.showConnect());
 
@@ -152,9 +208,10 @@ $<HTMLFormElement>("#thresholds").addEventListener("submit", async (event) => {
   try {
     state.thresholds = await api.setThresholds({ cpu: Number(form.get("cpu")), memory: Number(form.get("memory")), disk: Number(form.get("disk")) });
     feedback.textContent = "Saved.";
+    setTimeout(() => { feedback.textContent = ""; }, 2500);
     renderStats();
   } catch (error) {
-    feedback.textContent = error instanceof Error ? error.message : "Could not save thresholds.";
+    feedback.textContent = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Could not save limits.";
   }
 });
 
@@ -166,8 +223,8 @@ api.getLocalState().then((snapshot) => {
     state.history.push(point);
     if (state.history.length > 900) state.history.shift();
     state.alerts = alerts;
-    render();
+    renderHost(); renderStats(); renderAlerts();
+    if (!chartPoints) renderChart();
   });
 });
-
 })();

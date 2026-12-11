@@ -39,6 +39,10 @@ The Storage tab inspects any folder as a list or a treemap (click a folder tile 
 
 A read-only tab of checks the OS exposes to a normal user: firewall, disk encryption, Gatekeeper and System Integrity Protection (macOS), Defender and BitLocker (Windows), disk SMART status, battery condition, thermal pressure, uptime, and free space. Items that need attention link to the right system settings page; **Check for system updates** runs `softwareupdate -l` on macOS. PulseOps does not install a privileged helper, so temperatures, fan speeds, firewall changes and full SMART data are out of scope by design.
 
+### Interface
+
+A sidebar groups the sections into Monitor, Manage and Protect. `Cmd/Ctrl+K` opens a command palette to jump anywhere or run a command, and `Cmd/Ctrl+1` to `9` switch sections. The Overview chart has axes and a hover crosshair. Light, dark and automatic themes are supported, and macOS uses an inset title bar. Memory use follows Activity Monitor's definition on macOS and `MemAvailable` on Linux, so cached memory is not counted as used.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

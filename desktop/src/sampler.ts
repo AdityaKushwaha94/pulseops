@@ -1,5 +1,6 @@
 import os from "node:os";
-import { statfs } from "node:fs/promises";
+import { statfs, readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 
 type Metric = "cpu" | "memory" | "disk";
 const HISTORY_LIMIT = 900;
@@ -23,6 +24,29 @@ async function diskPercent(): Promise<number> {
   const stats = await statfs(target);
   if (!stats.blocks) return 0;
   return ((stats.blocks - stats.bavail) / stats.blocks) * 100;
+}
+
+function vmStat(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("vm_stat", { timeout: 3000, encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+  });
+}
+
+async function memoryPercent(): Promise<number> {
+  const total = os.totalmem();
+  try {
+    if (process.platform === "darwin") {
+      const out = await vmStat();
+      const pageSize = Number(/page size of (\d+)/.exec(out)?.[1]);
+      const pages = (label: string): number => Number(new RegExp(`${label}:\\s+(\\d+)`).exec(out)?.[1]);
+      const used = (pages("Anonymous pages") - pages("Pages purgeable") + pages("Pages wired down") + pages("Pages occupied by compressor")) * pageSize;
+      if (Number.isFinite(used) && used > 0) return (used / total) * 100;
+    } else if (process.platform === "linux") {
+      const available = Number(/MemAvailable:\s+(\d+)/.exec(await readFile("/proc/meminfo", "utf8"))?.[1]) * 1024;
+      if (Number.isFinite(available) && available > 0) return ((total - available) / total) * 100;
+    }
+  } catch { /* fall back to the portable estimate */ }
+  return ((total - os.freemem()) / total) * 100;
 }
 
 function round(value: number): number {
@@ -60,8 +84,7 @@ export function createSampler({ thresholds = defaultThresholds, onSample, onAler
     const totalDelta = now.total - last.total;
     const cpu = totalDelta > 0 ? (1 - (now.idle - last.idle) / totalDelta) * 100 : 0;
     last = now;
-    const totalMemory = os.totalmem();
-    const memory = ((totalMemory - os.freemem()) / totalMemory) * 100;
+    const memory = await memoryPercent();
     let disk = history.at(-1)?.disk ?? 0;
     try { disk = await diskPercent(); } catch { /* keep previous reading */ }
 
