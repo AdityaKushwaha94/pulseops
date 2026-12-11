@@ -735,6 +735,38 @@ function appsRender(): void {
 }
 
 /* ---------- Health ---------- */
+
+async function reviewPanels(): Promise<HTMLElement[]> {
+  const data = await call("securityReview", {});
+  const byProcess = new Map<string, { process: string; pid: number; ports: number[]; exposed: boolean }>();
+  for (const p of data.ports) {
+    const key = `${p.process}:${p.pid}`;
+    const row = byProcess.get(key) ?? { process: p.process, pid: p.pid, ports: [], exposed: false };
+    row.ports.push(p.port);
+    row.exposed = row.exposed || p.exposed;
+    byProcess.set(key, row);
+  }
+  const rows = [...byProcess.values()].sort((a, b) => Number(b.exposed) - Number(a.exposed) || a.process.localeCompare(b.process));
+  const exposedCount = rows.filter((r) => r.exposed).length;
+  const portText = (ports: number[]): string => [...new Set(ports)].sort((a, b) => a - b).slice(0, 8).join(", ") + (new Set(ports).size > 8 ? ` and ${new Set(ports).size - 8} more` : "");
+  const portsPanel = panel("Open to your network", `${exposedCount} program${exposedCount === 1 ? " accepts" : "s accept"} connections from other devices. ${data.portsNote}`,
+    rows.length ? table<(typeof rows)[number]>([
+      { key: "process", label: "Program" },
+      { key: "exposed", label: "Who can connect", render: (r) => h("span", { class: r.exposed ? "pill warn" : "pill ok" }, r.exposed ? "Other devices" : "This computer only") },
+      { key: "ports", label: "Ports", render: (r) => portText(r.ports) }
+    ], rows) : h("p", { class: "muted" }, "No listening programs were found."));
+  const background = data.backgroundSupported
+    ? panel("Background items to review", `${data.scanned} background items checked, ${data.background.length} worth a look. Removing items is done in the Startup tab.`,
+        data.background.length ? table<BackgroundItem>([
+          { key: "label", label: "Item" },
+          { key: "scope", label: "Installed for" },
+          { key: "issue", label: "Why it was flagged", render: (r) => h("span", { class: r.level === "warn" ? "pill warn" : "pill info" }, r.issue) },
+          { key: "program", label: "Runs", render: (r) => r.program }
+        ], data.background) : h("p", { class: "muted" }, "Everything checked looks normal."))
+    : panel("Background items to review", null, h("p", { class: "muted" }, "Signature checks of background items are available on macOS. Use the Startup tab on this system."));
+  return [portsPanel, background];
+}
+
 async function healthLoad(): Promise<void> {
   const root = $("#tab-health");
   if (!root.hasChildNodes()) root.replaceChildren(panel("Security checks", "Checking…"));
@@ -752,7 +784,12 @@ async function healthLoad(): Promise<void> {
     root.replaceChildren(
       panel("Security checks", warnings ? `${warnings} item${warnings === 1 ? " needs" : "s need"} attention.` : "Nothing needs attention.", cards,
         h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void healthLoad() }, icon("refresh"), "Re-check"), h("button", { class: "ghost small", onclick: checkUpdates }, "Check for updates")), updates),
+      panel("Deeper review", "Checking open ports and background items…", skeleton()),
       panel("What this page cannot check", null, h("p", { class: "muted" }, "PulseOps only reads what your computer shows to a normal user, and opens the right settings page when something needs changing. Temperatures, fan speeds and deep disk tests need administrator access, which PulseOps never asks for.")));
+    void reviewPanels().then((panels) => {
+      const placeholder = [...root.children].find((c) => c.textContent?.startsWith("Deeper review"));
+      if (placeholder && currentTab === "health") placeholder.replaceWith(...panels);
+    }).catch(() => { /* toast shown */ });
   } catch { /* toast shown */ }
 }
 
