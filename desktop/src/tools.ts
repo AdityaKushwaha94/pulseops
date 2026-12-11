@@ -29,10 +29,20 @@ function bytes(value: number): string {
   return `${value >= 100 || i === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+function icon(name: string): SVGSVGElement {
+  const node = document.createElementNS(SVG_NS, "svg");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", `#i-${name}`);
+  node.append(use);
+  return node;
+}
+
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-function toast(message: string): void {
+function toast(message: string, isError = false): void {
   const node = $("#toast");
-  node.textContent = message;
+  node.replaceChildren(icon(isError ? "alert" : "check"), message);
+  node.classList.toggle("error", isError);
   node.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => node.classList.remove("show"), 3600);
@@ -44,7 +54,7 @@ async function call<K extends keyof OpMap>(name: K, args: OpMap[K]["args"]): Pro
   try {
     return await api.op(name, args);
   } catch (error) {
-    toast(cleanError(error));
+    toast(cleanError(error), true);
     throw error;
   }
 }
@@ -77,7 +87,7 @@ function table<R>(columns: Column<R>[], rows: R[], options: TableOptions<R> = {}
     cell.append(value instanceof Node ? value : String(value ?? ""));
     return cell;
   })));
-  if (!rows.length) body.push(h("tr", {}, h("td", { colSpan: columns.length, class: "muted" }, options.empty ?? "Nothing to show.")));
+  if (!rows.length) body.push(h("tr", {}, h("td", { colSpan: columns.length }, h("div", { class: "empty" }, icon("info"), options.empty ?? "Nothing to show."))));
   return h("div", { class: "scroll" }, h("table", { class: "data" }, h("thead", {}, head), h("tbody", {}, ...body)));
 }
 
@@ -100,8 +110,8 @@ const panel = (title: string, subtitle: string | null, ...content: Child[]): HTM
   h("section", { class: "panel" }, h("div", { class: "panel-head" }, h("div", {}, h("h2", {}, title), subtitle ? h("p", {}, subtitle) : null)), ...content);
 
 /* ---------- Files ---------- */
-interface FilesState { filter: string; data: DirListing | null; cwd: string; selected: Set<string>; host: HostInfo; results: { path: string; dir: boolean }[] | null }
-const files: FilesState = { filter: "", data: null, cwd: "", selected: new Set(), host: null as unknown as HostInfo, results: null };
+interface FilesState { showHidden: boolean; filter: string; data: DirListing | null; cwd: string; selected: Set<string>; host: HostInfo; results: { path: string; dir: boolean }[] | null }
+const files: FilesState = { showHidden: false, filter: "", data: null, cwd: "", selected: new Set(), host: null as unknown as HostInfo, results: null };
 const trashName = (): string => (files.host.platform === "win32" ? "Recycle Bin" : "Trash");
 
 async function filesLoad(dir: string): Promise<void> {
@@ -148,7 +158,7 @@ function filesRender(): void {
   const needle = files.filter.trim().toLowerCase();
   const rows: FileRow[] = files.results
     ? files.results.map((r) => ({ name: r.path, dir: r.dir, path: r.path }))
-    : d.entries.filter((e) => !needle || e.name.toLowerCase().includes(needle)).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    : d.entries.filter((e) => (files.showHidden || !e.name.startsWith(".")) && (!needle || e.name.toLowerCase().includes(needle))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
   const key = (row: FileRow): string => (files.results ? row.path ?? row.name : row.name);
   const fullPath = (row: FileRow): string => (files.results ? row.path ?? row.name : joinPath(files.cwd, row.name));
   const one = (): boolean => selectedPaths().length === 1;
@@ -159,7 +169,8 @@ function filesRender(): void {
     if (files.results && !files.filter.trim()) { void filesLoad(files.cwd); return; }
     if (!files.results) filesRender();
   } });
-  searchInput.placeholder = "Type to filter this folder · press Enter to search subfolders";
+  searchInput.placeholder = "Filter this folder · Enter searches subfolders";
+  searchInput.style.flex = "1 1 320px";
   const refocus = document.activeElement === searchInput;
   const runSearch = async (): Promise<void> => {
     if (!searchInput.value.trim()) { await filesLoad(files.cwd); return; }
@@ -176,23 +187,24 @@ function filesRender(): void {
   searchInput.addEventListener("keydown", (e) => { if (e.key === "Enter") void runSearch(); });
   const columns: Column<FileRow>[] = [
     { key: "sel", label: "", render: (r) => h("input", { type: "checkbox", checked: files.selected.has(key(r)), "aria-label": "Select", onchange: (e: Event) => { (e.target as HTMLInputElement).checked ? files.selected.add(key(r)) : files.selected.delete(key(r)); filesRender(); } }) },
-    { key: "name", label: "Name", render: (r) => h("span", { class: `name-cell ${r.dir ? "dir" : ""}`, onclick: () => { if (r.dir) void filesLoad(fullPath(r)); else api.op("openItem", { path: fullPath(r) }).catch((err) => toast(cleanError(err))); } }, (r.dir ? "📁 " : "") + (files.results ? r.path ?? r.name : r.name)) }
+    { key: "name", label: "Name", render: (r) => h("span", { class: `name-cell ${r.dir ? "dir" : ""}`, onclick: () => { if (r.dir) void filesLoad(fullPath(r)); else api.op("openItem", { path: fullPath(r) }).catch((err) => toast(cleanError(err), true)); } }, icon(r.dir ? "folder" : "file"), (files.results ? r.path ?? r.name : r.name)) }
   ];
-  if (!files.results) columns.push({ key: "size", label: "Size", num: true, render: (r) => (r.dir ? "—" : bytes(r.size ?? 0)) }, { key: "mtime", label: "Modified", render: (r) => new Date(r.mtime ?? 0).toLocaleString() });
+  if (!files.results) columns.push({ key: "size", label: "Size", num: true, render: (r) => (r.dir ? "—" : bytes(r.size ?? 0)) }, { key: "mtime", label: "Modified", render: (r) => new Date(r.mtime ?? 0).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) });
   const guard = (fn: () => Promise<void>) => () => { void fn().catch(() => { /* toast shown */ }); };
   root.replaceChildren(panel("Files", `Browse, search and organize. Deletions go to the ${trashName()} after you confirm.`,
     h("div", { class: "toolbar" },
       ...shortcuts.map(([label, dir]) => h("button", { class: "ghost small", onclick: () => void filesLoad(dir) }, label)),
-      h("button", { class: "ghost small", disabled: !d.parent, onclick: () => { if (d.parent) void filesLoad(d.parent); } }, "↑ Up"),
-      h("button", { class: "ghost small", onclick: () => void filesLoad(files.cwd) }, "↻ Refresh")),
+      h("button", { class: "ghost small", disabled: !d.parent, onclick: () => { if (d.parent) void filesLoad(d.parent); } }, icon("up"), "Up"),
+      h("button", { class: "ghost small", onclick: () => void filesLoad(files.cwd) }, icon("refresh"), "Refresh"),
+      h("button", { class: "ghost small", "aria-pressed": String(files.showHidden), onclick: () => { files.showHidden = !files.showHidden; filesRender(); } }, files.showHidden ? "Hide hidden files" : "Show hidden files")),
     h("div", { class: "crumbs" }, files.results ? `${files.results.length} results in ${files.cwd}` : d.path),
-    h("div", { class: "toolbar" }, searchInput, h("button", { class: "ghost small", onclick: () => void runSearch() }, "Search subfolders"),
-      h("button", { class: "ghost small", onclick: guard(async () => { const name = await ask("New folder name"); if (name) { await call("makeFolder", { folder: files.cwd, name }); await filesLoad(files.cwd); } }) }, "New folder"),
-      h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { const p = selectedPaths()[0] ?? ""; const name = await ask("Rename to", p.split(files.host.sep).pop() ?? ""); if (name) { await call("renameItem", { source: p, name }); await filesLoad(files.cwd); } }) }, "Rename"),
-      h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { await call("revealItem", { path: selectedPaths()[0] ?? "" }); }) }, "Show in folder"),
-      h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("copy") }, "Copy to…"),
-      h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("move") }, "Move to…"),
-      h("button", { class: "ghost small danger", disabled: !selectedPaths().length, onclick: guard(async () => { const r = await call("trash", { paths: selectedPaths() }); if (r.moved) toast(`Moved ${r.moved} to the ${trashName()}.${r.failed ? ` ${r.failed} failed.` : ""}`); await filesLoad(files.cwd); }) }, "Move to Trash")),
+    h("div", { class: "toolbar" }, searchInput, h("button", { class: "ghost small", onclick: () => void runSearch() }, icon("search"), "Search subfolders"),
+      h("button", { class: "ghost small", onclick: guard(async () => { const name = await ask("New folder name"); if (name) { await call("makeFolder", { folder: files.cwd, name }); await filesLoad(files.cwd); } }) }, icon("folder-plus"), "New folder"),
+      h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { const p = selectedPaths()[0] ?? ""; const name = await ask("Rename to", p.split(files.host.sep).pop() ?? ""); if (name) { await call("renameItem", { source: p, name }); await filesLoad(files.cwd); } }) }, icon("edit"), "Rename"),
+      h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { await call("revealItem", { path: selectedPaths()[0] ?? "" }); }) }, icon("external"), "Show in folder"),
+      h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("copy") }, icon("copy"), "Copy to…"),
+      h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("move") }, icon("move"), "Move to…"),
+      h("button", { class: "ghost small danger", disabled: !selectedPaths().length, onclick: guard(async () => { const r = await call("trash", { paths: selectedPaths() }); if (r.moved) toast(`Moved ${r.moved} to the ${trashName()}.${r.failed ? ` ${r.failed} failed.` : ""}`); await filesLoad(files.cwd); }) }, icon("trash"), "Move to Trash")),
     table(columns, rows, { isSelected: (r) => files.selected.has(key(r)), empty: needle && !files.results ? "Nothing in this folder matches. Press Enter to search subfolders." : "This folder is empty." }),
     d.truncated ? h("p", { class: "muted" }, "Showing the first 5,000 items.") : null));
   if (refocus) { searchInput.focus(); searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length); }
@@ -254,7 +266,7 @@ async function networkLoad(): Promise<void> {
       panel("Interfaces", `${ifaces.length} addresses`, filterableTable<NetInterface>([{ key: "name", label: "Interface" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "MAC" }, { key: "internal", label: "Loopback", render: (r) => (r.internal ? "yes" : "") }], ifaces, "Filter interfaces")),
       panel("Listening ports", "Programs accepting connections on this computer", filterableTable(conn(false), listening, "Filter by app, PID or port", { empty: "No listening ports found." })),
       panel("Active connections", `${established.length} established`, filterableTable(conn(true), established, "Filter by app, PID or address", { empty: "No active connections." })),
-      h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void networkLoad() }, "↻ Refresh")));
+      h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void networkLoad() }, icon("refresh"), "Refresh")));
   } catch { /* toast shown */ }
 }
 
@@ -411,13 +423,13 @@ function storageRender(): void {
   const chosen = storage.data ? storage.data.rows.filter((r) => storage.selected.has(r.name)) : [];
   const total = chosen.reduce((sum, r) => sum + r.bytes, 0);
   const sections: HTMLElement[] = [panel("Storage cleanup", `Find what is using space. Nothing is removed until you confirm, and removed items go to the ${trashName()}.`, cards,
-    h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => { storage.targets = null; storage.data = null; storage.dir = null; void storageLoad(); } }, "↻ Re-measure"), h("button", { class: "ghost small", onclick: () => void analyze(files.host.dirs.home) }, "Inspect home folder")))];
+    h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => { storage.targets = null; storage.data = null; storage.dir = null; void storageLoad(); } }, icon("refresh"), "Re-measure"), h("button", { class: "ghost small", onclick: () => void analyze(files.host.dirs.home) }, "Inspect home folder")))];
   sections.push(...finderSections());
   const dir = storage.dir;
   if (dir) {
     const columns: Column<SizeRow>[] = [
       { key: "sel", label: "", render: (r) => h("input", { type: "checkbox", checked: storage.selected.has(r.name), "aria-label": "Select", onchange: (e: Event) => { (e.target as HTMLInputElement).checked ? storage.selected.add(r.name) : storage.selected.delete(r.name); storageRender(); } }) },
-      { key: "name", label: "Name", render: (r) => h("span", { class: `name-cell ${r.dir ? "dir" : ""}`, onclick: () => { if (r.dir) void analyze(child(dir, r.name)); } }, (r.dir ? "📁 " : "") + r.name) },
+      { key: "name", label: "Name", render: (r) => h("span", { class: `name-cell ${r.dir ? "dir" : ""}`, onclick: () => { if (r.dir) void analyze(child(dir, r.name)); } }, icon(r.dir ? "folder" : "file"), r.name) },
       { key: "bytes", label: "Size", num: true, render: (r) => (r.partial ? "≥ " : "") + bytes(r.bytes) },
       { key: "bar", label: "", render: (r) => h("div", { class: "sizebar" }, h("i", { style: `width:${Math.max(2, (r.bytes / max) * 100)}%` })) }
     ];
@@ -540,8 +552,8 @@ async function healthLoad(): Promise<void> {
       c.canOpenSettings ? h("button", { class: "ghost small", onclick: () => void call("openSecuritySettings", { id: c.id }).catch(() => { /* toast shown */ }) }, "Open settings") : null)));
     const warnings = report.checks.filter((c) => c.status === "warn").length;
     root.replaceChildren(
-      panel("Health and security", warnings ? `${warnings} item${warnings === 1 ? "" : "s"} need attention.` : "Nothing needs attention.", cards,
-        h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void healthLoad() }, "↻ Re-check"), h("button", { class: "ghost small", onclick: checkUpdates }, "Check for system updates")), updates),
+      panel("Health and security", warnings ? `${warnings} item${warnings === 1 ? " needs" : "s need"} attention.` : "Nothing needs attention.", cards,
+        h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void healthLoad() }, icon("refresh"), "Re-check"), h("button", { class: "ghost small", onclick: checkUpdates }, "Check for system updates")), updates),
       panel("What this tab cannot do", null, h("p", { class: "muted" }, "PulseOps reads what the operating system shows to a normal user and opens the right settings page for changes. Temperatures, fan speeds, firewall changes and full disk diagnostics need administrator access, which PulseOps does not request or install.")));
   } catch { /* toast shown */ }
 }
@@ -558,13 +570,70 @@ const loaders: Record<Tab, () => Promise<void>> = {
   health: () => healthLoad()
 };
 
+const pageInfo: Record<string, [string, string, string]> = {
+  overview: ["Overview", "Live health of this computer", "layout"], processes: ["Processes", "Everything running right now", "cpu"], network: ["Network", "Connections, ports, traffic and tools", "globe"],
+  files: ["Files", "Browse, search and organize", "folder"], apps: ["Apps", "Installed apps and clean removal", "grid"], startup: ["Startup", "What runs when you sign in, and background services", "power"],
+  storage: ["Storage", "Find what is using space", "disk"], automation: ["Automation", "Rules and the activity log", "zap"], health: ["Health", "Security and hardware checks", "shield"]
+};
+let currentTab = "overview";
+
+function skeleton(): HTMLElement { return h("div", { class: "skeleton" }, h("i"), h("i"), h("i"), h("i")); }
+
 function show(tab: string): void {
+  currentTab = tab;
+  const info = pageInfo[tab];
+  if (info) { $("#page-title").textContent = info[0]; $("#page-sub").textContent = info[1]; }
+  const view = document.querySelector<HTMLElement>(`#tab-${tab}`);
+  if (view && tab !== "overview" && !view.hasChildNodes()) view.replaceChildren(panel(info?.[0] ?? tab, "Loading…", skeleton()));
+  $(".views").scrollTop = 0;
   for (const button of document.querySelectorAll<HTMLElement>("#tabs button")) button.classList.toggle("active", button.dataset["tab"] === tab);
   for (const panelNode of document.querySelectorAll<HTMLElement>(".tab")) panelNode.classList.toggle("active", panelNode.id === `tab-${tab}`);
   clearInterval(procs.timer);
   if (tab === "processes") procs.timer = setInterval(() => void procsLoad(), 3000);
   void loaders[tab as Tab]?.();
 }
+
+/* ---------- Command palette and shortcuts ---------- */
+interface Command { label: string; hint: string; icon: string; run: () => void }
+const commands = (): Command[] => [
+  ...Object.entries(pageInfo).map(([id, [title, sub, ic]]): Command => ({ label: `Go to ${title}`, hint: sub, icon: ic, run: () => show(id) })),
+  { label: "Change theme", hint: "Auto, light or dark", icon: "sun", run: () => $("#theme").click() },
+  { label: "Connect to a PulseOps server", hint: "Fleet mode", icon: "server", run: () => $("#server").click() },
+  { label: "Refresh this view", hint: "Reload the current section", icon: "refresh", run: () => void loaders[currentTab as Tab]?.() }
+];
+
+const palette = $<HTMLDialogElement>("#palette");
+const paletteInput = $<HTMLInputElement>("#palette-input");
+const paletteList = $("#palette-list");
+let paletteItems: Command[] = [];
+let paletteIndex = 0;
+
+function paletteDraw(): void {
+  const needle = paletteInput.value.trim().toLowerCase();
+  const rank = (c: Command): number => (c.label.toLowerCase().startsWith(needle) || c.label.toLowerCase().replace(/^go to /, "").startsWith(needle) ? 0 : c.label.toLowerCase().includes(needle) ? 1 : 2);
+  paletteItems = commands().filter((c) => !needle || `${c.label} ${c.hint}`.toLowerCase().includes(needle)).sort((a, b) => rank(a) - rank(b));
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+  paletteList.replaceChildren(...paletteItems.map((c, i) => {
+    const li = h("li", { role: "option", "aria-selected": String(i === paletteIndex), onclick: () => { palette.close(); c.run(); }, onmousemove: () => { if (paletteIndex !== i) { paletteIndex = i; paletteDraw(); } } }, icon(c.icon), h("span", {}, c.label), h("small", {}, c.hint));
+    return li;
+  }));
+  if (!paletteItems.length) paletteList.replaceChildren(h("li", {}, h("span", {}, "No matching command")));
+}
+function openPalette(): void { paletteInput.value = ""; paletteIndex = 0; paletteDraw(); palette.showModal(); paletteInput.focus(); }
+paletteInput.addEventListener("input", () => { paletteIndex = 0; paletteDraw(); });
+paletteInput.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { e.preventDefault(); paletteIndex = Math.min(paletteItems.length - 1, paletteIndex + 1); paletteDraw(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); paletteIndex = Math.max(0, paletteIndex - 1); paletteDraw(); }
+  else if (e.key === "Enter") { e.preventDefault(); const c = paletteItems[paletteIndex]; if (c) { palette.close(); c.run(); } }
+});
+palette.addEventListener("click", (e) => { if (e.target === palette) palette.close(); });
+$("#palette-btn").addEventListener("click", openPalette);
+const tabOrder = ["overview", "processes", "network", "files", "apps", "startup", "storage", "automation", "health"];
+document.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); if (palette.open) palette.close(); else openPalette(); return; }
+  if (mod && /^[1-9]$/.test(e.key) && !palette.open) { const id = tabOrder[Number(e.key) - 1]; if (id) { e.preventDefault(); show(id); } }
+});
 
 $("#tabs").addEventListener("click", (event) => {
   const button = (event.target as HTMLElement).closest<HTMLElement>("button[data-tab]");
