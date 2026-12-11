@@ -63,3 +63,16 @@ interface OpMap {
   deleteRule: { args: { id: number }; result: { deleted: true } };
   auditLog: { args: Record<string, never>; result: AuditEntry[] };
 }
+
+interface AppInfo { name: string; path: string; bundleId: string; version: string }
+interface Leftover { path: string; label: string; bytes: number }
+interface NetUsageRow { name: string; pid: number; inBytes: number; outBytes: number }
+interface ServiceRow { name: string; state: string; detail: string }
+interface OpMap {
+  apps: { args: Record<string, never>; result: { supported: boolean; note: string; apps: AppInfo[] } };
+  appDetails: { args: { path: string }; result: { bytes: number; partial: boolean; leftovers: Leftover[] } };
+  uninstallApp: { args: { path: string; leftovers: string[] }; result: Cancellable & { trashed?: number; failed?: number } };
+  openAppSettings: { args: Record<string, never>; result: { opened: true } };
+  netUsage: { args: Record<string, never>; result: { supported: boolean; note: string; rows: NetUsageRow[] } };
+  services: { args: Record<string, never>; result: { kind: string; supported: boolean; rows: ServiceRow[] } };
+}

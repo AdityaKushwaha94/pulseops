@@ -209,7 +209,7 @@ function procsRender(): void {
 async function networkLoad(): Promise<void> {
   const root = $("#tab-network");
   try {
-    const [ifaces, listening, established] = await Promise.all([call("interfaces", {}), call("connections", { state: "LISTEN" }), call("connections", { state: "ESTABLISHED" })]);
+    const [ifaces, listening, established, usage] = await Promise.all([call("interfaces", {}), call("connections", { state: "LISTEN" }), call("connections", { state: "ESTABLISHED" }), call("netUsage", {}).catch(() => ({ supported: false, note: "Per-app traffic could not be read.", rows: [] as NetUsageRow[] }))]);
     const host = h("input", { class: "grow", placeholder: "example.com or 8.8.8.8", maxLength: 253 });
     const out = h("pre", { class: "out" }, "Results appear here.");
     const tool = async (name: "ping" | "lookup"): Promise<void> => {
@@ -222,6 +222,7 @@ async function networkLoad(): Promise<void> {
     const conn = (withRemote: boolean): Column<Connection>[] => [{ key: "process", label: "Process", render: (c) => c.process || "—" }, { key: "pid", label: "PID", num: true }, { key: "local", label: "Local address" }, ...(withRemote ? [{ key: "remote", label: "Remote address" }] : [])];
     root.replaceChildren(
       panel("Network tools", "Check reachability and name resolution", h("div", { class: "toolbar" }, host, h("button", { class: "ghost small", onclick: () => void tool("ping") }, "Ping"), h("button", { class: "ghost small", onclick: () => void tool("lookup") }, "DNS lookup")), out),
+      panel("Traffic by app", usage.note, usage.supported ? table<NetUsageRow>([{ key: "name", label: "App" }, { key: "pid", label: "PID", num: true }, { key: "inBytes", label: "Received", num: true, render: (u) => bytes(u.inBytes) + "/s" }, { key: "outBytes", label: "Sent", num: true, render: (u) => bytes(u.outBytes) + "/s" }], usage.rows.filter((u) => u.inBytes + u.outBytes > 0).slice(0, 25), { empty: "No traffic in the last second." }) : null),
       panel("Interfaces", `${ifaces.length} addresses`, table<NetInterface>([{ key: "name", label: "Interface" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "MAC" }, { key: "internal", label: "Loopback", render: (r) => (r.internal ? "yes" : "") }], ifaces)),
       panel("Listening ports", "Programs accepting connections on this computer", table(conn(false), listening, { empty: "No listening ports found." })),
       panel("Active connections", `${established.length} established`, table(conn(true), established, { empty: "No active connections." })),
@@ -237,9 +238,12 @@ async function startupLoad(): Promise<void> {
     const remove = (i: StartupItem) => () => {
       call("removeStartup", { id: i.id }).then((r) => { if (r.removed) { toast(`${i.name} removed from startup.`); void startupLoad(); } }).catch(() => { /* toast shown */ });
     };
+    const svc = await call("services", {}).catch(() => ({ kind: "services", supported: false, rows: [] as ServiceRow[] }));
     root.replaceChildren(panel("Startup items", "Programs that run when you sign in. Removing one is reversible on macOS and Linux (Trash).",
       table<StartupItem>([{ key: "name", label: "Name" }, { key: "kind", label: "Type" }, { key: "scope", label: "Scope" },
-        { key: "act", label: "", render: (i) => (i.removable ? h("button", { class: "ghost small danger", onclick: remove(i) }, "Remove") : h("span", { class: "muted" }, "needs admin")) }], items, { empty: "No startup items found." })));
+        { key: "act", label: "", render: (i) => (i.removable ? h("button", { class: "ghost small danger", onclick: remove(i) }, "Remove") : h("span", { class: "muted" }, "needs admin")) }], items, { empty: "No startup items found." })),
+      panel(`Services (${svc.kind})`, svc.supported ? `${svc.rows.length} listed, read only` : "Not available on this system.",
+        svc.supported ? table<ServiceRow>([{ key: "name", label: "Name" }, { key: "state", label: "State" }, { key: "detail", label: "Details" }], svc.rows.slice().sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || a.name.localeCompare(b.name)).slice(0, 600)) : null));
   } catch { /* toast shown */ }
 }
 
@@ -333,14 +337,67 @@ async function automationLoad(): Promise<void> {
   } catch { /* toast shown */ }
 }
 
-type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation";
+/* ---------- Apps ---------- */
+const appsState: { list: OpMap["apps"]["result"] | null; filter: string; open: { app: AppInfo; details: OpMap["appDetails"]["result"]; picked: Set<string> } | null } = { list: null, filter: "", open: null };
+
+async function appsLoad(): Promise<void> {
+  try { appsState.list ??= await call("apps", {}); appsRender(); } catch { /* toast shown */ }
+}
+
+async function inspectApp(app: AppInfo): Promise<void> {
+  toast(`Looking for ${app.name} files…`);
+  try {
+    const details = await call("appDetails", { path: app.path });
+    appsState.open = { app, details, picked: new Set(details.leftovers.map((l) => l.path)) };
+    appsRender();
+  } catch { /* toast shown */ }
+}
+
+function appsRender(): void {
+  const root = $("#tab-apps");
+  const list = appsState.list;
+  if (!list) return;
+  const needle = appsState.filter.toLowerCase();
+  const rows = list.apps.filter((a) => !needle || a.name.toLowerCase().includes(needle));
+  const existing = document.querySelector<HTMLInputElement>("#app-filter");
+  const filterInput = existing ?? h("input", { id: "app-filter", class: "grow", type: "search", placeholder: "Filter apps", maxLength: 80, oninput: (e: Event) => { appsState.filter = (e.target as HTMLInputElement).value; appsRender(); } });
+  const focused = document.activeElement === filterInput;
+  const sections: HTMLElement[] = [];
+  const open = appsState.open;
+  if (open) {
+    const total = open.details.bytes + open.details.leftovers.filter((l) => open.picked.has(l.path)).reduce((sum, l) => sum + l.bytes, 0);
+    const uninstall = (): void => {
+      call("uninstallApp", { path: open.app.path, leftovers: [...open.picked] }).then((r) => {
+        if (r.cancelled) return;
+        toast(`${open.app.name}: moved ${r.trashed ?? 0} item${r.trashed === 1 ? "" : "s"} to the ${trashName()}${r.failed ? `, ${r.failed} failed (it may need admin rights)` : ""}.`);
+        appsState.open = null; appsState.list = null; void appsLoad();
+      }).catch(() => { /* toast shown */ });
+    };
+    sections.push(panel(`Remove ${open.app.name}`, `${bytes(open.details.bytes)}${open.details.partial ? "+" : ""} app and ${open.details.leftovers.length} related item${open.details.leftovers.length === 1 ? "" : "s"} in your Library. Untick anything you want to keep.`,
+      table<Leftover>([
+        { key: "sel", label: "", render: (l) => h("input", { type: "checkbox", checked: open.picked.has(l.path), "aria-label": "Include", onchange: (e: Event) => { (e.target as HTMLInputElement).checked ? open.picked.add(l.path) : open.picked.delete(l.path); appsRender(); } }) },
+        { key: "label", label: "Library item" }, { key: "bytes", label: "Size", num: true, render: (l) => bytes(l.bytes) }
+      ], open.details.leftovers, { empty: "No leftover files found." }),
+      h("div", { class: "toolbar" }, h("button", { class: "ghost small danger", onclick: uninstall }, `Move to ${trashName()} (${bytes(total)})`), h("button", { class: "ghost small", onclick: () => { appsState.open = null; appsRender(); } }, "Cancel"))));
+  }
+  const columns: Column<AppInfo>[] = [{ key: "name", label: "App" }, { key: "version", label: "Version" }, { key: "bundleId", label: "Identifier" },
+    { key: "act", label: "", render: (a) => (a.path ? h("button", { class: "ghost small danger", onclick: () => void inspectApp(a) }, "Uninstall…") : "") }];
+  sections.push(panel("Apps", list.supported ? `${list.apps.length} installed. ${list.note || "Removal also finds the files an app leaves in your Library."}` : list.note,
+    h("div", { class: "toolbar" }, filterInput, list.note.includes("Windows") ? h("button", { class: "ghost small", onclick: () => void call("openAppSettings", {}) }, "Open Apps & features") : null),
+    list.supported ? table(columns, rows, { empty: "No apps match." }) : null));
+  root.replaceChildren(...sections);
+  if (focused) filterInput.focus();
+}
+
+type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation" | "apps";
 const loaders: Record<Tab, () => Promise<void>> = {
   files: async () => { if (!files.data) await filesLoad(files.host.dirs.home); },
   processes: () => procsLoad(),
   network: () => networkLoad(),
   startup: () => startupLoad(),
   storage: () => storageLoad(),
-  automation: () => automationLoad()
+  automation: () => automationLoad(),
+  apps: () => appsLoad()
 };
 
 function show(tab: string): void {

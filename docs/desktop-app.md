@@ -25,6 +25,12 @@ Safety model: every operation is an allowlisted IPC call accepted only from the 
 - **Activity log:** deletes, quits, opened programs, startup removals and rule actions are recorded in the same database and shown in the Automation tab.
 - **Tray:** a menu-bar or tray icon shows live CPU and keeps alerts and rules running after the window is closed. Quit from the tray menu.
 
+### Apps, traffic and services
+
+- **Apps:** lists installed apps. On macOS, **Uninstall…** finds the app's leftovers in `~/Library` (support files, caches, preferences, containers, logs, launch agents), lets you untick any, and moves everything to the Trash after a confirmation. Apple system apps and anything outside `/Applications` and `~/Applications` are refused. On Windows the list is shown and removal opens Apps & features.
+- **Traffic by app:** bytes received and sent in the last second per app (macOS, from `nettop`). Windows and Linux do not expose this without a privileged helper, so the panel says so.
+- **Services:** read-only list of launchd jobs, Windows services, or systemd units.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.
