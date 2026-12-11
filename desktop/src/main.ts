@@ -1,8 +1,12 @@
+import os from "node:os";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import * as ops from "./ops";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
+import { openStore, type Store } from "./store";
+import { createRuleEngine, sanitizeRule } from "./rules";
+import { createTray } from "./tray";
 
 const appScheme = "pulseops";
 const connectPage = `${appScheme}://app/connect`;
@@ -27,6 +31,9 @@ let connectWindow: BrowserWindow | undefined;
 let dashboardWindow: BrowserWindow | undefined;
 let localWindow: BrowserWindow | undefined;
 let sampler: ReturnType<typeof createSampler> | undefined;
+let store: Store | undefined;
+let tray: ReturnType<typeof createTray> | undefined;
+let pruneTimer: NodeJS.Timeout | undefined;
 let connectionMessage = "";
 
 function parseServerUrl(value: unknown): string {
@@ -200,11 +207,61 @@ function createLocalWindow(): BrowserWindow {
   return window;
 }
 
+function audit(action: string, detail: string): void {
+  try { store?.audit(action, detail); } catch { /* history is best effort */ }
+}
+
+function notify(title: string, body: string): void {
+  if (Notification.isSupported()) new Notification({ title, body }).show();
+}
+
+async function runRuleAction(rule: AutomationRule, point: SamplePoint): Promise<void> {
+  const label = `${rule.name}: ${rule.metric} at ${point[rule.metric].toFixed(0)}% for ${rule.forSeconds}s`;
+  if (rule.action === "notify") {
+    notify(`PulseOps rule: ${rule.name}`, `${rule.metric.toUpperCase()} has been above ${rule.threshold}% for ${rule.forSeconds} seconds.`);
+    audit("rule.notify", label);
+    return;
+  }
+  const wanted = rule.processName.toLowerCase();
+  const me = process.platform === "win32" ? "" : os.userInfo().username;
+  const matches = (await ops.processes()).filter((p) => p.name.toLowerCase() === wanted && p.pid > 1 && p.pid !== process.pid && (!me || p.user === me));
+  let stopped = 0;
+  for (const match of matches) {
+    try { ops.killProcess({ pid: match.pid }); stopped += 1; } catch { /* already gone or not allowed */ }
+  }
+  notify(`PulseOps rule: ${rule.name}`, stopped ? `Asked ${stopped} ${rule.processName} process${stopped === 1 ? "" : "es"} to quit.` : `No ${rule.processName} process was running.`);
+  audit("rule.quit-process", `${label}; asked ${stopped} ${rule.processName} process(es) to quit`);
+}
+
+function stopLocalMode(): void {
+  sampler?.stop();
+  sampler = undefined;
+  clearInterval(pruneTimer);
+  tray?.destroy();
+  tray = undefined;
+  store?.close();
+  store = undefined;
+}
+
 async function startLocalMode(): Promise<void> {
   if (!sampler) {
+    try {
+      store = openStore(path.join(app.getPath("userData"), "history.db"));
+      store.prune();
+      pruneTimer = setInterval(() => store?.prune(), 6 * 3600 * 1000);
+      pruneTimer.unref();
+    } catch (error) {
+      console.error("PulseOps history is unavailable:", error);
+      store = undefined;
+    }
+    const engine = createRuleEngine(() => store?.rules() ?? [], (rule, point) => { void runRuleAction(rule, point); });
+    tray = createTray({ onOpen: () => { createLocalWindow(); }, onQuit: () => app.quit() });
     sampler = createSampler({
       thresholds: await readThresholds(),
       onSample: (point, alerts) => {
+        try { store?.addSample(point); } catch { /* history is best effort */ }
+        engine.evaluate(point);
+        tray?.update(point);
         if (localWindow && !localWindow.isDestroyed()) localWindow.webContents.send("pulseops:sample", { point, alerts });
       },
       onAlert: (alert) => {
@@ -289,8 +346,7 @@ ipcMain.handle("pulseops:connect", async (event, value: unknown) => {
   connectionMessage = "";
   createDashboardWindow(url);
   if (localWindow && !localWindow.isDestroyed()) localWindow.close();
-  sampler?.stop();
-  sampler = undefined;
+  stopLocalMode();
   return { connected: true };
 });
 
@@ -334,6 +390,10 @@ const readOnlyOps: Record<string, Handler> = {
   listDir: ({ path: value }: OpMap["listDir"]["args"]) => ops.listDir(value), search: ops.search, sizes: ({ path: value }: OpMap["sizes"]["args"]) => ops.sizes(value), targets: ops.targets,
   processes: ops.processes, interfaces: ops.interfaces, connections: ops.connections,
   ping: ops.ping, lookup: ops.lookup, startupItems: ops.startupItems,
+  history: ({ rangeMs }: OpMap["history"]["args"]) => { if (!store) throw new Error("History is unavailable."); return store.history(Number(rangeMs)); },
+  listRules: () => store?.rules() ?? [],
+  deleteRule: ({ id }: OpMap["deleteRule"]["args"]) => { if (!store || !Number.isInteger(id)) throw new Error("Invalid rule."); store.deleteRule(id); audit("rule.delete", `rule ${id}`); return { deleted: true }; },
+  auditLog: () => store?.auditLog() ?? [],
   makeFolder: ops.makeFolder, renameItem: ops.renameItem, copyItem: ops.copyItem, moveItem: ops.moveItem
 };
 
@@ -355,21 +415,33 @@ const guardedOps: Record<string, Handler> = {
     for (const target of targets) {
       try { await shell.trashItem(target); moved += 1; } catch { /* reported by count */ }
     }
+    audit("trash", `${moved} of ${targets.length} item(s) moved to the trash, first: ${targets[0] ?? ""}`);
     return { moved, failed: targets.length - moved };
   },
   async killProcess({ pid, force, name }: OpMap["killProcess"]["args"]) {
     if (!Number.isInteger(pid)) throw new Error("Invalid process id.");
     const label = String(name ?? "").slice(0, 80);
     if (!await askConfirm(`${force ? "Force quit" : "Quit"} ${label || "process"} (PID ${pid})?`, force ? "Unsaved work in this process will be lost." : "The process is asked to close. Unsaved work may be lost.", force ? "Force quit" : "Quit")) return { cancelled: true };
+    audit(force ? "process.force-quit" : "process.quit", `${label} (PID ${pid})`);
     return ops.killProcess({ pid, force: Boolean(force) });
   },
   async openItem({ path: value }: OpMap["openItem"]["args"]) {
     const target = ops.absPath(value);
     if (executableExtensions.has(path.extname(target).toLowerCase()) &&
         !await askConfirm(`Run ${path.basename(target)}?`, "Only open programs you trust.", "Open")) return { cancelled: true };
+    audit("open", target);
     const error = await shell.openPath(target);
     if (error) throw new Error(error);
     return { opened: true };
+  },
+  async saveRule({ rule }: OpMap["saveRule"]["args"]) {
+    if (!store) throw new Error("History is unavailable.");
+    const clean = sanitizeRule(rule);
+    if (clean.action === "quit-process" && clean.enabled &&
+        !await askConfirm(`Automatically quit ${clean.processName}?`, `When ${clean.metric.toUpperCase()} stays above ${clean.threshold}% for ${clean.forSeconds} seconds, PulseOps will ask every ${clean.processName} process you own to quit. Unsaved work in it can be lost.`, "Enable rule")) return { cancelled: true };
+    const saved = store.saveRule(clean);
+    audit("rule.save", `${saved.name} (${saved.action})`);
+    return { rule: saved };
   },
   async revealItem({ path: value }: OpMap["revealItem"]["args"]) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
   async chooseFolder() {
@@ -380,7 +452,7 @@ const guardedOps: Record<string, Handler> = {
   async removeStartup({ id }: OpMap["removeStartup"]["args"]) {
     if (typeof id !== "string" || id.length > 4096) throw new Error("Invalid startup item.");
     const registry = process.platform === "win32";
-    const label = registry ? id.split("\0")[1] : path.basename(id);
+    const label = registry ? (id.split("\0")[1] ?? "") : path.basename(id);
     if (!await askConfirm(`Stop ${label} from starting at login?`, registry ? "The registry entry is deleted." : "The file is moved to the Trash and can be restored.", "Remove")) return { cancelled: true };
     if (registry) await ops.removeRunKey(id);
     else {
@@ -389,6 +461,7 @@ const guardedOps: Record<string, Handler> = {
       if (!allowed) throw new Error("That startup item cannot be removed here.");
       await shell.trashItem(target);
     }
+    audit("startup.remove", label);
     return { removed: true };
   }
 };
@@ -463,7 +536,7 @@ app.whenReady().then(async () => {
   else createConnectWindow();
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) showConnectionSettings();
+    if (BrowserWindow.getAllWindows().length === 0) { if (sampler) createLocalWindow(); else showConnectionSettings(); }
   });
 }).catch((error) => {
   console.error("PulseOps desktop could not start:", error);
@@ -471,5 +544,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (process.platform !== "darwin" && !tray) app.quit();
 });
+
+app.on("before-quit", () => stopLocalMode());

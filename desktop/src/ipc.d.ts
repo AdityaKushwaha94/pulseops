@@ -53,3 +53,13 @@ interface PulseOpsDesktop {
   showConnect(): Promise<void>;
   onSample(callback: (payload: { point: SamplePoint; alerts: AlertRecord[] }) => void): void;
 }
+
+interface AutomationRule { id: number; name: string; metric: "cpu" | "memory" | "disk"; threshold: number; forSeconds: number; action: "notify" | "quit-process"; processName: string; enabled: boolean }
+interface AuditEntry { id: number; t: number; action: string; detail: string }
+interface OpMap {
+  history: { args: { rangeMs: number }; result: { bucketMs: number; points: SamplePoint[] } };
+  listRules: { args: Record<string, never>; result: AutomationRule[] };
+  saveRule: { args: { rule: Omit<AutomationRule, "id"> & { id?: number } }; result: Cancellable & { rule?: AutomationRule } };
+  deleteRule: { args: { id: number }; result: { deleted: true } };
+  auditLog: { args: Record<string, never>; result: AuditEntry[] };
+}

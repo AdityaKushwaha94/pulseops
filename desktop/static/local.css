@@ -85,3 +85,10 @@ dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);c
 dialog::backdrop{background:#0008}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 #toast{position:fixed;right:20px;bottom:20px;max-width:420px;padding:11px 15px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:13px;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none}
 #toast.show{opacity:1;transform:none}
+
+.ranges{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-right:6px}
+.ranges button{padding:5px 11px;border:0;background:none;color:var(--muted);font-size:12px;font-weight:650}
+.ranges button.active{background:var(--green-soft);color:var(--green-dark)}
+.rule-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+.rule-form label{display:grid;gap:4px;font-size:12px;font-weight:650;color:var(--muted)}
+.rule-form input,.rule-form select{height:38px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}

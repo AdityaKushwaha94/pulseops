@@ -8,6 +8,9 @@ const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => {
 type MetricKey = "cpu" | "memory" | "disk";
 const metricKeys: MetricKey[] = ["cpu", "memory", "disk"];
 const labels: Record<MetricKey, string> = { cpu: "CPU", memory: "Memory", disk: "Disk" };
+let chartPoints: SamplePoint[] | null = null;
+let rangeLabel = "Live";
+let rangeMs = 0;
 let state: LocalSnapshot = { host: null as unknown as LocalSnapshot["host"], thresholds: { cpu: 90, memory: 90, disk: 90 }, history: [], alerts: [] };
 
 function text<K extends keyof HTMLElementTagNameMap>(tag: K, value: string, className?: string): HTMLElementTagNameMap[K] {
@@ -65,7 +68,7 @@ function renderChart() {
     line.setAttribute("class", "grid-line");
     svg.append(line);
   }
-  const data = state.history;
+  const data = chartPoints ?? state.history;
   if (data.length < 2) return;
   const step = 800 / (data.length - 1);
   for (const key of ["memory", "cpu"] as const) {
@@ -79,7 +82,7 @@ function renderChart() {
   const last = data.at(-1);
   if (!first || !last) return;
   const minutes = Math.max(1, Math.round((last.t - first.t) / 60000));
-  $("#chart-caption").textContent = `Last ${minutes} minute${minutes === 1 ? "" : "s"} on this computer`;
+  $("#chart-caption").textContent = chartPoints ? `${rangeLabel} on this computer, saved history` : `Last ${minutes} minute${minutes === 1 ? "" : "s"} on this computer`;
 }
 
 function renderAlerts() {
@@ -119,6 +122,27 @@ $("#theme").addEventListener("click", () => {
   localStorage.setItem("pulseops-theme", mode);
   applyTheme(mode);
 });
+async function loadRange(): Promise<void> {
+  if (!rangeMs) { chartPoints = null; renderChart(); return; }
+  try {
+    chartPoints = (await api.op("history", { rangeMs })).points;
+  } catch {
+    chartPoints = null;
+    $("#chart-caption").textContent = "History is unavailable.";
+    return;
+  }
+  renderChart();
+}
+$("#ranges").addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLElement>("button[data-range]");
+  if (!button) return;
+  rangeMs = Number(button.dataset["range"]);
+  rangeLabel = button.textContent ?? "";
+  for (const b of document.querySelectorAll<HTMLElement>("#ranges button")) b.classList.toggle("active", b === button);
+  void loadRange();
+});
+setInterval(() => { if (rangeMs) void loadRange(); }, 30_000);
+
 $("#server").addEventListener("click", () => api.showConnect());
 
 $<HTMLFormElement>("#thresholds").addEventListener("submit", async (event) => {

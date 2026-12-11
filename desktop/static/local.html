@@ -20,13 +20,13 @@
     </div>
   </header>
   <nav class="tabs" id="tabs" aria-label="Sections">
-    <button data-tab="overview" class="active">Overview</button><button data-tab="files">Files</button><button data-tab="processes">Processes</button><button data-tab="network">Network</button><button data-tab="startup">Startup</button><button data-tab="storage">Storage</button>
+    <button data-tab="overview" class="active">Overview</button><button data-tab="files">Files</button><button data-tab="processes">Processes</button><button data-tab="network">Network</button><button data-tab="startup">Startup</button><button data-tab="storage">Storage</button><button data-tab="automation">Automation</button>
   </nav>
   <main id="tab-overview" class="tab active">
     <section class="stats" id="stats"></section>
     <section class="panel chart-panel">
       <div class="panel-head"><div><h2>Resource utilization</h2><p id="chart-caption">Last few minutes on this computer</p></div>
-        <div class="legend"><span><i class="l-cpu"></i>CPU</span><span><i class="l-memory"></i>Memory</span></div></div>
+        <div class="legend"><div class="ranges" id="ranges"><button data-range="0" class="active">Live</button><button data-range="3600000">1h</button><button data-range="21600000">6h</button><button data-range="86400000">24h</button><button data-range="604800000">7d</button></div><span><i class="l-cpu"></i>CPU</span><span><i class="l-memory"></i>Memory</span></div></div>
       <svg id="chart" viewBox="0 0 800 220" preserveAspectRatio="none" role="img" aria-label="CPU and memory over time"></svg>
     </section>
     <div class="grid">
@@ -45,6 +45,7 @@
   <main id="tab-network" class="tab"></main>
   <main id="tab-startup" class="tab"></main>
   <main id="tab-storage" class="tab"></main>
+  <main id="tab-automation" class="tab"></main>
   <dialog id="ask"><form method="dialog"><h2 id="ask-title"></h2><input id="ask-input" maxlength="255" autocomplete="off"><div class="dialog-actions"><button class="ghost" value="cancel">Cancel</button><button class="primary" value="ok">OK</button></div></form></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
 </body>

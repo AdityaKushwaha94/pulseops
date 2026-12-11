@@ -18,6 +18,13 @@ Standalone mode adds six tabs: Overview, Files, Processes, Network, Startup, and
 
 Safety model: every operation is an allowlisted IPC call accepted only from the local dashboard page. Deleting, quitting a process, removing a startup item, and opening a program file always show a native confirmation dialog that the page cannot bypass. Deletes go to the Trash, never permanent removal. The filesystem root, the home folder, its main folders, and operating system folders cannot be moved, renamed, or removed from the app. Operations run with the signed-in user's own permissions; the app does not elevate privileges. Windows and Linux code paths are written but have only been exercised on macOS.
 
+### History, automation and the tray
+
+- **History:** readings are saved every 10 seconds to `history.db` in the per-user data directory (SQLite, 7 days), so the Overview chart can show 1 hour to 7 days and survives restarts.
+- **Automation:** a rule is "when CPU, memory or disk stays above N% for S seconds, notify me" or "ask this app to quit". A rule fires at most once every 10 minutes. Quit rules only target processes you own, match the exact name, and need a confirmation when created.
+- **Activity log:** deletes, quits, opened programs, startup removals and rule actions are recorded in the same database and shown in the Automation tab.
+- **Tray:** a menu-bar or tray icon shows live CPU and keeps alerts and rules running after the window is closed. Quit from the tray menu.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.
