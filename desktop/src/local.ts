@@ -215,6 +215,34 @@ $<HTMLFormElement>("#thresholds").addEventListener("submit", async (event) => {
   }
 });
 
+/* ---------- Summary ---------- */
+let insightModelsLoaded = false;
+async function runInsight(): Promise<void> {
+  const button = $<HTMLButtonElement>("#insight-run");
+  const select = $<HTMLSelectElement>("#insight-model");
+  const body = $("#insight-body");
+  button.disabled = true;
+  body.classList.add("busy");
+  body.textContent = select.value ? `Analyzing with ${select.value} on this computer. Reasoning models can take a minute…` : "Analyzing…";
+  try {
+    const result = await api.op("insights", { model: select.value || null });
+    if (!insightModelsLoaded) {
+      insightModelsLoaded = true;
+      for (const name of result.models) { const option = document.createElement("option"); option.value = name; option.textContent = `${name} (local model)`; select.append(option); }
+    }
+    body.textContent = result.text;
+    $("#insight-facts").textContent = result.facts;
+    $("#insight-sub").textContent = result.source === "model" ? `Written by ${result.model}, running on this device. ${result.note}` : `Built-in analysis, no AI model used. ${result.note || (result.models.length ? "Pick a local model to get a written summary." : "Install Ollama and pull a model for written summaries.")}`;
+  } catch (error) {
+    body.textContent = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Could not summarize.";
+  } finally {
+    body.classList.remove("busy");
+    button.disabled = false;
+  }
+}
+$("#insight-run").addEventListener("click", () => void runInsight());
+setTimeout(() => void runInsight(), 4000);
+
 api.getLocalState().then((snapshot) => {
   state = snapshot;
   for (const key of metricKeys) ($<HTMLFormElement>("#thresholds").elements.namedItem(key) as HTMLInputElement).value = String(state.thresholds[key]);
