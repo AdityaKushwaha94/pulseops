@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>PulseOps</title>
+  <link rel="stylesheet" href="pulseops://app/local.css">
+  <script src="pulseops://app/local.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 17h7l3-9 6 17 3-8h7"/></svg></span><span>pulse<span class="brand-light">ops</span></span></div>
+    <div class="host"><strong id="host-name">This computer</strong><small id="host-meta"></small></div>
+    <div class="actions">
+      <span class="live"><i></i> LIVE</span>
+      <button id="theme" class="ghost" type="button" aria-label="Toggle theme">Theme</button>
+      <button id="server" class="ghost" type="button">Connect to a server</button>
+    </div>
+  </header>
+  <main>
+    <section class="stats" id="stats"></section>
+    <section class="panel chart-panel">
+      <div class="panel-head"><div><h2>Resource utilization</h2><p id="chart-caption">Last few minutes on this computer</p></div>
+        <div class="legend"><span><i class="l-cpu"></i>CPU</span><span><i class="l-memory"></i>Memory</span></div></div>
+      <svg id="chart" viewBox="0 0 800 220" preserveAspectRatio="none" role="img" aria-label="CPU and memory over time"></svg>
+    </section>
+    <div class="grid">
+      <section class="panel"><div class="panel-head"><div><h2>Alerts</h2><p>Raised after three consecutive readings above a limit</p></div></div><ul id="alerts" class="alerts"></ul></section>
+      <section class="panel"><div class="panel-head"><div><h2>Alert thresholds</h2><p>Notify when a metric exceeds its limit</p></div></div>
+        <form id="thresholds" class="thresholds">
+          <label>CPU <span><input name="cpu" type="number" min="1" max="100" step="1" required> %</span></label>
+          <label>Memory <span><input name="memory" type="number" min="1" max="100" step="1" required> %</span></label>
+          <label>Disk <span><input name="disk" type="number" min="1" max="100" step="1" required> %</span></label>
+          <button class="primary" type="submit">Save thresholds</button><p id="feedback" class="feedback" role="status"></p>
+        </form></section>
+    </div>
+  </main>
+</body>
+</html>

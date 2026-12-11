@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, Menu, protocol, session } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, Notification, protocol, session } = require("electron");
+const { createSampler, defaultThresholds, sanitizeThresholds } = require("./sampler.cjs");
 const { readFile, writeFile, mkdir, rename } = require("node:fs/promises");
 const path = require("node:path");
 
@@ -8,8 +9,12 @@ const connectionFile = () => path.join(app.getPath("userData"), "connection.json
 const assets = {
   "/connect": ["connect.html", "text/html; charset=utf-8"],
   "/connect.js": ["connect.js", "text/javascript; charset=utf-8"],
-  "/connect.css": ["connect.css", "text/css; charset=utf-8"]
+  "/connect.css": ["connect.css", "text/css; charset=utf-8"],
+  "/local": ["local.html", "text/html; charset=utf-8"],
+  "/local.js": ["local.js", "text/javascript; charset=utf-8"],
+  "/local.css": ["local.css", "text/css; charset=utf-8"]
 };
+const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 
 protocol.registerSchemesAsPrivileged([{
   scheme: appScheme,
@@ -18,6 +23,8 @@ protocol.registerSchemesAsPrivileged([{
 
 let connectWindow;
 let dashboardWindow;
+let localWindow;
+let sampler;
 let connectionMessage = "";
 
 function parseServerUrl(value) {
@@ -45,9 +52,33 @@ function parseServerUrl(value) {
 async function readServerUrl() {
   try {
     const stored = JSON.parse(await readFile(connectionFile(), "utf8"));
+    if (stored.mode === "local") return null;
     return parseServerUrl(stored.url);
   } catch {
     return null;
+  }
+}
+
+async function readMode() {
+  try {
+    return JSON.parse(await readFile(connectionFile(), "utf8")).mode === "local" ? "local" : "server";
+  } catch {
+    return "server";
+  }
+}
+
+async function writeAtomic(file, data) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporaryFile = `${file}.${process.pid}.tmp`;
+  await writeFile(temporaryFile, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
+  await rename(temporaryFile, file);
+}
+
+async function readThresholds() {
+  try {
+    return sanitizeThresholds(JSON.parse(await readFile(settingsFile(), "utf8")).thresholds);
+  } catch {
+    return { ...defaultThresholds };
   }
 }
 
@@ -57,6 +88,16 @@ async function saveServerUrl(url) {
   const temporaryFile = `${file}.${process.pid}.tmp`;
   await writeFile(temporaryFile, JSON.stringify({ url }), { encoding: "utf8", mode: 0o600 });
   await rename(temporaryFile, file);
+}
+
+function isLocalFrame(event) {
+  if (event.senderFrame !== event.sender.mainFrame) return false;
+  try {
+    const url = new URL(event.senderFrame.url);
+    return url.protocol === `${appScheme}:` && url.host === "app" && url.pathname === "/local";
+  } catch {
+    return false;
+  }
 }
 
 function isConnectFrame(event) {
@@ -119,6 +160,61 @@ function createConnectWindow() {
     app.quit();
   });
   return window;
+}
+
+function createLocalWindow() {
+  if (localWindow && !localWindow.isDestroyed()) {
+    localWindow.show();
+    localWindow.focus();
+    return localWindow;
+  }
+  const localPage = `${appScheme}://app/local`;
+  const window = new BrowserWindow(secureWindowOptions({
+    title: "PulseOps",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      sandbox: true,
+      webSecurity: true,
+      devTools: !app.isPackaged
+    }
+  }));
+  localWindow = window;
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event, target) => {
+    if (target !== localPage) event.preventDefault();
+  });
+  window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  window.once("ready-to-show", () => { if (!window.isDestroyed()) window.show(); });
+  window.on("closed", () => { if (localWindow === window) localWindow = undefined; });
+  void window.loadURL(localPage).catch((error) => {
+    console.error("PulseOps local dashboard failed to load:", error);
+    app.quit();
+  });
+  return window;
+}
+
+async function startLocalMode() {
+  if (!sampler) {
+    sampler = createSampler({
+      thresholds: await readThresholds(),
+      onSample: (point, alerts) => {
+        if (localWindow && !localWindow.isDestroyed()) localWindow.webContents.send("pulseops:sample", { point, alerts });
+      },
+      onAlert: (alert) => {
+        if (!Notification.isSupported()) return;
+        const names = { cpu: "CPU", memory: "Memory", disk: "Disk" };
+        new Notification({
+          title: `PulseOps: ${names[alert.metric]} above ${alert.threshold}%`,
+          body: `${names[alert.metric]} is at ${alert.peak.toFixed(1)}% on this computer.`
+        }).show();
+      }
+    });
+    sampler.start();
+  }
+  createLocalWindow();
 }
 
 function isSameOrigin(target, expectedOrigin) {
@@ -188,7 +284,44 @@ ipcMain.handle("pulseops:connect", async (event, value) => {
   }
   connectionMessage = "";
   createDashboardWindow(url);
+  if (localWindow && !localWindow.isDestroyed()) localWindow.close();
+  sampler?.stop();
+  sampler = undefined;
   return { connected: true };
+});
+
+ipcMain.handle("pulseops:start-local", async (event) => {
+  if (!isConnectFrame(event)) throw new Error("Connection settings are unavailable.");
+  try {
+    await writeAtomic(connectionFile(), { mode: "local" });
+  } catch {
+    throw new Error("Could not save this choice. Check disk permissions and try again.");
+  }
+  if (dashboardWindow && !dashboardWindow.isDestroyed()) dashboardWindow.close();
+  await startLocalMode();
+  if (connectWindow && !connectWindow.isDestroyed()) connectWindow.close();
+  return { connected: true };
+});
+
+ipcMain.handle("pulseops:local-state", (event) => {
+  if (!isLocalFrame(event) || !sampler) throw new Error("Local monitoring is unavailable.");
+  return sampler.snapshot();
+});
+
+ipcMain.handle("pulseops:set-thresholds", async (event, value) => {
+  if (!isLocalFrame(event) || !sampler) throw new Error("Local monitoring is unavailable.");
+  const thresholds = sampler.setThresholds(value);
+  try {
+    await writeAtomic(settingsFile(), { thresholds });
+  } catch {
+    throw new Error("Could not save thresholds. Check disk permissions and try again.");
+  }
+  return thresholds;
+});
+
+ipcMain.handle("pulseops:show-connect", (event) => {
+  if (!isLocalFrame(event)) throw new Error("Connection settings are unavailable.");
+  createConnectWindow();
 });
 
 function showConnectionSettings() {
@@ -197,6 +330,7 @@ function showConnectionSettings() {
 
 function setApplicationMenu() {
   const fileMenu = [
+    { label: "Monitor this computer", accelerator: "CmdOrCtrl+Shift+L", click: () => { void startLocalMode(); } },
     { label: "Change PulseOps server…", accelerator: "CmdOrCtrl+Shift+S", click: showConnectionSettings },
     { type: "separator" },
     { role: process.platform === "darwin" ? "close" : "quit" }
@@ -243,6 +377,7 @@ app.whenReady().then(async () => {
   setApplicationMenu();
   const serverUrl = await readServerUrl();
   if (serverUrl) createDashboardWindow(serverUrl);
+  else if (await readMode() === "local") await startLocalMode();
   else createConnectWindow();
 
   app.on("activate", () => {
