@@ -283,3 +283,10 @@ table.data th.num,table.data td.num{text-align:right}
 .watch{display:grid;gap:8px}
 .watch div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px}
 .watch b{font-weight:650}.watch span{color:var(--text-2);font-size:12.5px}
+
+.card-mini strong.down{color:var(--accent)}.card-mini strong.up{color:var(--blue)}
+.daybars{display:grid;grid-template-columns:repeat(14,1fr);gap:6px;height:150px;align-items:end}
+.daycol{display:grid;grid-template-rows:1fr auto;gap:5px;height:100%;text-align:center}
+.daycol .stack{display:flex;flex-direction:column;justify-content:flex-end;border-radius:4px;overflow:hidden;background:var(--surface-2)}
+.daycol .stack i{display:block;width:100%}.daycol .stack .d{background:var(--accent-line)}.daycol .stack .u{background:var(--blue)}
+.daycol span{font-size:10.5px;color:var(--text-3)}

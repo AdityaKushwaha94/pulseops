@@ -245,6 +245,97 @@ function procsRender(): void {
   if (focused) filterInput.focus();
 }
 
+/* ---------- Data usage and speed ---------- */
+const rate = (v: number): string => (v < 1024 ? `${Math.round(v)} B/s` : v < 1024 ** 2 ? `${(v / 1024).toFixed(v < 10240 ? 1 : 0)} KB/s` : `${(v / 1024 ** 2).toFixed(v < 10 * 1024 ** 2 ? 2 : 1)} MB/s`);
+const dayString = (offset: number): string => new Date(Date.now() - offset * 86400000).toLocaleDateString("en-CA");
+api.onSample(({ point }) => {
+  const down = document.querySelector("#live-down");
+  const up = document.querySelector("#live-up");
+  if (down) down.textContent = rate(point.netIn ?? 0);
+  if (up) up.textContent = rate(point.netOut ?? 0);
+});
+
+function liveSpeedPanel(): HTMLElement {
+  const box = (label: string, id: string, cls: string): HTMLElement => h("div", { class: "card-mini" }, h("span", { class: "muted" }, label), h("strong", { id, class: cls }, "…"));
+  return panel("Speed right now", "Measured from your network adapters, updated every 2 seconds", h("div", { class: "cards" }, box("Download", "live-down", "down"), box("Upload", "live-up", "up")));
+}
+
+function usagePanel(usage: OpMap["dataUsage"]["result"]): HTMLElement {
+  const byDay = new Map(usage.days.map((d) => [d.day, d]));
+  const sumFrom = (daysBack: number): { rx: number; tx: number } => {
+    let rx = 0, tx = 0;
+    for (let i = 0; i < daysBack; i += 1) { const d = byDay.get(dayString(i)); if (d) { rx += d.rx; tx += d.tx; } }
+    return { rx, tx };
+  };
+  const all = usage.days.reduce((s, d) => ({ rx: s.rx + d.rx, tx: s.tx + d.tx }), { rx: 0, tx: 0 });
+  const card = (label: string, v: { rx: number; tx: number }, note = ""): HTMLElement => h("div", { class: "card-mini" }, h("span", { class: "muted" }, label), h("strong", {}, bytes(v.rx + v.tx)), h("span", { class: "muted" }, `↓ ${bytes(v.rx)}  ↑ ${bytes(v.tx)}${note}`));
+  const dayRows = Array.from({ length: 14 }, (_, i) => { const key = dayString(13 - i); return { key, rx: byDay.get(key)?.rx ?? 0, tx: byDay.get(key)?.tx ?? 0 }; });
+  const max = Math.max(1, ...dayRows.map((d) => d.rx + d.tx));
+  const chart = h("div", { class: "daybars" }, ...dayRows.map((d) => {
+    const down = h("i", { class: "d" });
+    const up = h("i", { class: "u" });
+    down.style.height = `${(d.rx / max) * 100}%`;
+    up.style.height = `${(d.tx / max) * 100}%`;
+    const label = new Date(`${d.key}T12:00:00`).toLocaleDateString([], { day: "numeric", month: "short" });
+    return h("div", { class: "daycol", title: `${label}: ${bytes(d.rx + d.tx)} (↓ ${bytes(d.rx)}, ↑ ${bytes(d.tx)})` }, h("div", { class: "stack" }, down, up), h("span", {}, label.split(" ")[0] ?? ""));
+  }));
+  return panel("Data used", usage.since ? `Counted since ${usage.since}, while PulseOps has been running` : "Counting starts now. Leave PulseOps running to build up totals.",
+    h("div", { class: "cards" }, card("Today", sumFrom(1)), card("Last 7 days", sumFrom(7)), card("Last 30 days", sumFrom(30)), card("Everything tracked", all)),
+    h("div", { class: "legend" }, h("span", {}, h("i", { class: "l-down" }), "Downloaded"), h("span", {}, h("i", { class: "l-up" }), "Uploaded")), chart);
+}
+
+const appUsageState = { days: 1 };
+async function appUsagePanel(): Promise<HTMLElement> {
+  const data = await call("appUsage", { days: appUsageState.days }).catch(() => ({ supported: false, note: "Could not read per-app data.", rows: [] as AppUsageRow[] }));
+  const select = h("select", { class: "select", "aria-label": "Period", onchange: (e: Event) => { appUsageState.days = Number((e.target as HTMLSelectElement).value); void refreshAppUsage(); } },
+    ...[["Today", 1], ["Last 7 days", 7], ["Last 30 days", 30]].map(([label, value]) => h("option", { value: String(value), selected: value === appUsageState.days }, String(label))));
+  const maxTotal = Math.max(1, ...data.rows.map((r) => r.rx + r.tx));
+  const body = data.supported ? filterableTable<AppUsageRow>([
+    { key: "name", label: "App" },
+    { key: "rx", label: "Downloaded", num: true, render: (r) => bytes(r.rx) }, { key: "tx", label: "Uploaded", num: true, render: (r) => bytes(r.tx) },
+    { key: "total", label: "Total", num: true, render: (r) => bytes(r.rx + r.tx) },
+    { key: "bar", label: "", render: (r) => { const i = h("i"); i.style.width = `${Math.max(2, ((r.rx + r.tx) / maxTotal) * 100)}%`; return h("div", { class: "sizebar" }, i); } }
+  ], data.rows, "Filter apps", { empty: "No traffic recorded for this period yet." }) : null;
+  const holder = h("section", { class: "panel", id: "app-usage" });
+  holder.append(h("div", { class: "panel-head" }, h("div", {}, h("h2", {}, "Data used by app"), h("p", {}, data.note)), h("div", { class: "panel-tools" }, select)));
+  if (body) holder.append(body);
+  return holder;
+}
+async function refreshAppUsage(): Promise<void> {
+  const current = document.querySelector("#app-usage");
+  if (current) current.replaceWith(await appUsagePanel());
+}
+
+interface SpeedResult { t: number; down: number; up: number; latency: number }
+function speedPanel(): HTMLElement {
+  const stored = (): SpeedResult[] => { try { return JSON.parse(localStorage.getItem("pulseops-speed") ?? "[]") as SpeedResult[]; } catch { return []; } };
+  const results = h("div", { class: "cards" });
+  const history = h("div");
+  const draw = (): void => {
+    const list = stored();
+    const latest = list[0];
+    results.replaceChildren(...(latest ? [
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Download"), h("strong", { class: "down" }, `${latest.down} Mbps`)),
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Upload"), h("strong", { class: "up" }, `${latest.up} Mbps`)),
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Delay (latency)"), h("strong", {}, `${latest.latency} ms`))
+    ] : [h("p", { class: "muted" }, "No test yet.")]));
+    history.replaceChildren(list.length > 1 ? table<SpeedResult>([{ key: "t", label: "When", render: (r) => new Date(r.t).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) }, { key: "down", label: "Download", num: true, render: (r) => `${r.down} Mbps` }, { key: "up", label: "Upload", num: true, render: (r) => `${r.up} Mbps` }, { key: "latency", label: "Delay", num: true, render: (r) => `${r.latency} ms` }], list.slice(1, 6)) : "");
+  };
+  const status = h("p", { class: "muted" });
+  const run = h("button", { class: "btn primary", onclick: () => {
+    run.disabled = true;
+    status.textContent = "Testing. This takes about 20 seconds…";
+    call("speedTest", {}).then((r) => {
+      if (r.cancelled || r.downloadMbps === undefined) { status.textContent = ""; return; }
+      localStorage.setItem("pulseops-speed", JSON.stringify([{ t: Date.now(), down: r.downloadMbps, up: r.uploadMbps ?? 0, latency: r.latencyMs ?? 0 }, ...stored()].slice(0, 20)));
+      status.textContent = `Done. Used about ${r.usedMb} MB with ${r.server}.`;
+      draw();
+    }).catch(() => { status.textContent = "The test could not finish. Check your connection."; }).finally(() => { run.disabled = false; });
+  } }, icon("zap"), "Run speed test");
+  draw();
+  return panel("Internet speed test", "Runs about 20 seconds, uses up to roughly 50 MB (less on slow connections) and contacts Cloudflare's public speed server only when you click. Nothing about you is sent.", h("div", { class: "toolbar" }, run, status), results, history);
+}
+
 /* ---------- Network ---------- */
 async function networkLoad(): Promise<void> {
   const root = $("#tab-network");
@@ -260,7 +351,10 @@ async function networkLoad(): Promise<void> {
       } catch { out.textContent = "Failed."; }
     };
     const conn = (withRemote: boolean): Column<Connection>[] => [{ key: "process", label: "Process", render: (c) => c.process || "—" }, { key: "pid", label: "ID", num: true }, { key: "local", label: "This computer" }, ...(withRemote ? [{ key: "remote", label: "Connected to" }] : [])];
+    const dataTotals = await call("dataUsage", {}).catch(() => ({ days: [] as UsageDay[], since: "" }));
+    const appsPanel = await appUsagePanel();
     root.replaceChildren(
+      liveSpeedPanel(), usagePanel(dataTotals), appsPanel, speedPanel(),
       panel("Test a connection", "Check that a website or server can be reached", h("div", { class: "toolbar" }, host, h("button", { class: "ghost small", onclick: () => void tool("ping") }, "Ping"), h("button", { class: "ghost small", onclick: () => void tool("lookup") }, "Find address")), out),
       panel("Internet use by app", usage.note, usage.supported ? table<NetUsageRow>([{ key: "name", label: "App" }, { key: "pid", label: "ID", num: true }, { key: "inBytes", label: "Received", num: true, render: (u) => bytes(u.inBytes) + "/s" }, { key: "outBytes", label: "Sent", num: true, render: (u) => bytes(u.outBytes) + "/s" }], usage.rows.filter((u) => u.inBytes + u.outBytes > 0).slice(0, 25), { empty: "No traffic in the last second." }) : null),
       panel("Network adapters", `${ifaces.length} addresses`, filterableTable<NetInterface>([{ key: "name", label: "Adapter" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "Hardware ID" }, { key: "internal", label: "Internal only", render: (r) => (r.internal ? "yes" : "") }], ifaces, "Filter adapters")),

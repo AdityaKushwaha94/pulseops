@@ -144,3 +144,16 @@ export async function services(): Promise<OpMap["services"]["result"]> {
     return { kind: "systemd services", supported: true, rows: out.split("\n").filter(Boolean).map((line) => { const parts = line.trim().split(/\s+/); return { name: parts[0] ?? "", state: parts[3] ?? "", detail: parts.slice(4).join(" ") }; }) };
   } catch { return { kind: "services", supported: false, rows: [] }; }
 }
+
+export async function netCumulative(): Promise<{ key: string; name: string; rx: number; tx: number }[]> {
+  if (process.platform !== "darwin") return [];
+  const out = await run("nettop", ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"], 20000);
+  const rows: { key: string; name: string; rx: number; tx: number }[] = [];
+  for (const line of out.split("\n")) {
+    const m = /^(.+)\.(\d+),(\d+),(\d+),/.exec(line.trim());
+    if (!m) continue;
+    const name = (m[1] ?? "").replace(/ Helper.*$/i, "").replace(/ H$/, "").trim() || (m[1] ?? "");
+    rows.push({ key: `${m[1]}.${m[2]}`, name, rx: Number(m[3]), tx: Number(m[4]) });
+  }
+  return rows;
+}

@@ -10,7 +10,7 @@ interface StartupItem { id: string; name: string; scope: string; kind: string; r
 interface HostInfo { platform: string; sep: string; dirs: { home: string; desktop: string; documents: string; downloads: string } }
 interface Thresholds { cpu: number; memory: number; disk: number }
 interface MemoryParts { app: number; wired: number; compressed: number; cached: number; free: number }
-interface SamplePoint { t: number; cpu: number; memory: number; disk: number; load: number; netIn?: number; netOut?: number; cores?: number[]; mem?: MemoryParts }
+interface SamplePoint { t: number; cpu: number; memory: number; disk: number; load: number; netIn?: number; netOut?: number; netInBytes?: number; netOutBytes?: number; cores?: number[]; mem?: MemoryParts }
 interface AlertRecord { id: number; metric: "cpu" | "memory" | "disk"; threshold: number; peak: number; openedAt: number; resolvedAt: number | null }
 interface LocalSnapshot {
   host: { name: string; platform: string; arch: string; cpus: number; memoryBytes: number; uptime: number };
@@ -101,4 +101,12 @@ interface OpMap {
   diagnose: { args: Record<string, never>; result: { headline: string; findings: Finding[] } };
   baseline: { args: Record<string, never>; result: { ready: boolean; cpu: number; memory: number; disk: number; samples: number } };
   watchlist: { args: Record<string, never>; result: Suspect[] };
+}
+
+interface UsageDay { day: string; rx: number; tx: number }
+interface AppUsageRow { name: string; rx: number; tx: number }
+interface OpMap {
+  dataUsage: { args: Record<string, never>; result: { days: UsageDay[]; since: string } };
+  appUsage: { args: { days: number }; result: { supported: boolean; note: string; rows: AppUsageRow[] } };
+  speedTest: { args: Record<string, never>; result: Cancellable & { downloadMbps?: number; uploadMbps?: number; latencyMs?: number; server?: string; usedMb?: number } };
 }
