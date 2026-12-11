@@ -2,5 +2,13 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("pulseOpsDesktop", Object.freeze({
   getConnection: () => ipcRenderer.invoke("pulseops:get-connection"),
-  connect: (url) => ipcRenderer.invoke("pulseops:connect", url)
+  connect: (url) => ipcRenderer.invoke("pulseops:connect", url),
+  startLocal: () => ipcRenderer.invoke("pulseops:start-local"),
+  getLocalState: () => ipcRenderer.invoke("pulseops:local-state"),
+  setThresholds: (value) => ipcRenderer.invoke("pulseops:set-thresholds", value),
+  showConnect: () => ipcRenderer.invoke("pulseops:show-connect"),
+  onSample: (callback) => {
+    if (typeof callback !== "function") return;
+    ipcRenderer.on("pulseops:sample", (_event, payload) => callback(payload));
+  }
 }));

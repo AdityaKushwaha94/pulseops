@@ -27,7 +27,7 @@ jobs:
       - run: npm run build
       - run: npm run config:check
       - name: Check desktop JavaScript syntax
-        run: node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/connect.js
+        run: node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/connect.js && node --check desktop/sampler.cjs && node --check desktop/local.js
 
   package:
     name: Package ${{ matrix.platform }} client

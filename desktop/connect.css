@@ -50,3 +50,8 @@ button:disabled { cursor: wait; opacity: .75; }
   body { padding: 16px; }
   .card { padding: 28px 22px; }
 }
+
+.secondary { margin: 0 0 20px; background: #e4f5ea; color: #087d57; border: 1px solid #bfe3cf; }
+.secondary:hover:not(:disabled) { background: #d3eedd; }
+.divider { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; color: #66766d; font-size: 12px; }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: #dce9e1; }

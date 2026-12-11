@@ -1,5 +1,9 @@
 # PulseOps desktop client
 
+## Standalone mode
+
+Choose **Monitor this computer** on the first screen (or File → Monitor this computer, `Cmd/Ctrl+Shift+L`) to watch the local machine with no server. The app samples CPU, memory, disk, and load every 2 seconds, keeps the last 30 minutes in memory, raises an alert after three consecutive readings above a threshold, and shows a native notification. Thresholds are stored in the per-user data directory. Nothing leaves the computer. The dashboard follows the OS light or dark appearance and has a manual toggle.
+
 The Electron client provides a native window for an existing PulseOps service. The API, PostgreSQL database, Redis, and host agents remain separate deployment components. A desktop installation is not a local monitoring server.
 
 ## Build locally

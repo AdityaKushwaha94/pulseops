@@ -1,0 +1,137 @@
+const api = window.pulseOpsDesktop;
+const $ = (selector) => document.querySelector(selector);
+const labels = { cpu: "CPU", memory: "Memory", disk: "Disk" };
+let state = { host: null, thresholds: { cpu: 90, memory: 90, disk: 90 }, history: [], alerts: [] };
+
+function text(tag, value, className) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+
+function spark(values, className) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 120 32");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", `spark ${className}`);
+  if (values.length > 1) {
+    const step = 120 / (values.length - 1);
+    const points = values.map((v, i) => `${(i * step).toFixed(1)},${(30 - (Math.min(100, v) / 100) * 28).toFixed(1)}`);
+    const line = document.createElementNS(ns, "polyline");
+    line.setAttribute("points", points.join(" "));
+    svg.append(line);
+  }
+  return svg;
+}
+
+function renderStats() {
+  const stats = $("#stats");
+  const latest = state.history.at(-1);
+  stats.replaceChildren();
+  for (const key of ["cpu", "memory", "disk"]) {
+    const value = latest ? latest[key] : null;
+    const hot = value !== null && value > state.thresholds[key];
+    const card = text("article", "", `stat ${hot ? "hot" : ""}`);
+    card.append(text("p", labels[key], "stat-label"), text("strong", value === null ? "—" : `${value.toFixed(1)}%`, "stat-value"));
+    const bar = text("div", "", "bar");
+    const fill = text("i", "");
+    fill.style.width = `${value ?? 0}%`;
+    bar.append(fill);
+    card.append(bar, spark(state.history.slice(-60).map((p) => p[key]), key));
+    stats.append(card);
+  }
+  const load = text("article", "", "stat");
+  load.append(text("p", "Load (1 min)", "stat-label"), text("strong", latest ? latest.load.toFixed(2) : "—", "stat-value"), text("p", state.host ? `${state.host.cpus} cores` : "", "stat-sub"));
+  stats.append(load);
+}
+
+function renderChart() {
+  const svg = $("#chart");
+  svg.replaceChildren();
+  const ns = "http://www.w3.org/2000/svg";
+  for (const y of [0, 25, 50, 75, 100]) {
+    const line = document.createElementNS(ns, "line");
+    const py = 210 - (y / 100) * 200;
+    line.setAttribute("x1", 0); line.setAttribute("x2", 800); line.setAttribute("y1", py); line.setAttribute("y2", py);
+    line.setAttribute("class", "grid-line");
+    svg.append(line);
+  }
+  const data = state.history;
+  if (data.length < 2) return;
+  const step = 800 / (data.length - 1);
+  for (const key of ["memory", "cpu"]) {
+    const path = document.createElementNS(ns, "polyline");
+    path.setAttribute("points", data.map((p, i) => `${(i * step).toFixed(1)},${(210 - (p[key] / 100) * 200).toFixed(1)}`).join(" "));
+    path.setAttribute("class", `series ${key}`);
+    path.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(path);
+  }
+  const minutes = Math.max(1, Math.round((data.at(-1).t - data[0].t) / 60000));
+  $("#chart-caption").textContent = `Last ${minutes} minute${minutes === 1 ? "" : "s"} on this computer`;
+}
+
+function renderAlerts() {
+  const list = $("#alerts");
+  list.replaceChildren();
+  if (!state.alerts.length) {
+    list.append(text("li", "No alerts. This computer is within its limits.", "empty"));
+    return;
+  }
+  for (const alert of state.alerts) {
+    const item = text("li", "", alert.resolvedAt ? "resolved" : "open");
+    const when = new Date(alert.openedAt).toLocaleTimeString();
+    item.append(text("strong", `${labels[alert.metric]} above ${alert.threshold}%`), text("span", `peak ${alert.peak.toFixed(1)}% · ${when} · ${alert.resolvedAt ? "resolved" : "active"}`));
+    list.append(item);
+  }
+}
+
+function renderHost() {
+  if (!state.host) return;
+  $("#host-name").textContent = state.host.name;
+  const gb = (state.host.memoryBytes / 2 ** 30).toFixed(0);
+  $("#host-meta").textContent = `${state.host.platform} · ${state.host.arch} · ${state.host.cpus} cores · ${gb} GB`;
+}
+
+function render() { renderHost(); renderStats(); renderChart(); renderAlerts(); }
+
+function applyTheme(mode) {
+  if (mode === "light" || mode === "dark") document.documentElement.dataset.theme = mode;
+  else delete document.documentElement.dataset.theme;
+  $("#theme").textContent = mode === "dark" ? "Dark" : mode === "light" ? "Light" : "Auto";
+}
+const modes = ["auto", "light", "dark"];
+let mode = localStorage.getItem("pulseops-theme") || "auto";
+applyTheme(mode);
+$("#theme").addEventListener("click", () => {
+  mode = modes[(modes.indexOf(mode) + 1) % modes.length];
+  localStorage.setItem("pulseops-theme", mode);
+  applyTheme(mode);
+});
+$("#server").addEventListener("click", () => api.showConnect());
+
+$("#thresholds").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const feedback = $("#feedback");
+  try {
+    state.thresholds = await api.setThresholds({ cpu: Number(form.get("cpu")), memory: Number(form.get("memory")), disk: Number(form.get("disk")) });
+    feedback.textContent = "Saved.";
+    renderStats();
+  } catch (error) {
+    feedback.textContent = error instanceof Error ? error.message : "Could not save thresholds.";
+  }
+});
+
+api.getLocalState().then((snapshot) => {
+  state = snapshot;
+  for (const key of ["cpu", "memory", "disk"]) $("#thresholds").elements[key].value = state.thresholds[key];
+  render();
+  api.onSample(({ point, alerts }) => {
+    state.history.push(point);
+    if (state.history.length > 900) state.history.shift();
+    state.alerts = alerts;
+    render();
+  });
+});

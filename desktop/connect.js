@@ -28,3 +28,12 @@ form.addEventListener("submit", async (event) => {
     address.focus();
   }
 });
+
+document.querySelector("#local-button").addEventListener("click", async () => {
+  errorBox.hidden = true;
+  try {
+    await window.pulseOpsDesktop.startLocal();
+  } catch (error) {
+    showError(error instanceof Error ? error.message : "Could not start local monitoring.");
+  }
+});
