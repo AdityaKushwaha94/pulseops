@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, Menu, Notification, protocol, session } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell } = require("electron");
+const ops = require("./ops.cjs");
 const { createSampler, defaultThresholds, sanitizeThresholds } = require("./sampler.cjs");
 const { readFile, writeFile, mkdir, rename } = require("node:fs/promises");
 const path = require("node:path");
@@ -12,7 +13,8 @@ const assets = {
   "/connect.css": ["connect.css", "text/css; charset=utf-8"],
   "/local": ["local.html", "text/html; charset=utf-8"],
   "/local.js": ["local.js", "text/javascript; charset=utf-8"],
-  "/local.css": ["local.css", "text/css; charset=utf-8"]
+  "/local.css": ["local.css", "text/css; charset=utf-8"],
+  "/tools.js": ["tools.js", "text/javascript; charset=utf-8"]
 };
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 
@@ -317,6 +319,81 @@ ipcMain.handle("pulseops:set-thresholds", async (event, value) => {
     throw new Error("Could not save thresholds. Check disk permissions and try again.");
   }
   return thresholds;
+});
+
+const executableExtensions = new Set([".app", ".exe", ".bat", ".cmd", ".com", ".msi", ".scr", ".ps1", ".sh", ".command", ".pkg", ".dmg", ".jar", ".vbs"]);
+const readOnlyOps = {
+  hostInfo: () => ({
+    platform: process.platform,
+    sep: path.sep,
+    dirs: { home: app.getPath("home"), desktop: app.getPath("desktop"), documents: app.getPath("documents"), downloads: app.getPath("downloads") }
+  }),
+  listDir: ({ path: value }) => ops.listDir(value), search: ops.search, sizes: ({ path: value }) => ops.sizes(value), targets: ops.targets,
+  processes: ops.processes, interfaces: ops.interfaces, connections: ops.connections,
+  ping: ops.ping, lookup: ops.lookup, startupItems: ops.startupItems,
+  makeFolder: ops.makeFolder, renameItem: ops.renameItem, copyItem: ops.copyItem, moveItem: ops.moveItem
+};
+
+function askConfirm(message, detail, action) {
+  return dialog.showMessageBox(localWindow, {
+    type: "warning", buttons: [action, "Cancel"], defaultId: 1, cancelId: 1, noLink: true, message, detail: detail.slice(0, 1500)
+  }).then(({ response }) => response === 0);
+}
+
+const guardedOps = {
+  async trash({ paths }) {
+    if (!Array.isArray(paths) || !paths.length || paths.length > 500) throw new Error("Select between 1 and 500 items.");
+    const targets = paths.map(ops.absPath);
+    if (targets.some(ops.isProtected)) throw new Error("A selected item is protected and cannot be removed here.");
+    const list = targets.slice(0, 8).map((t) => path.basename(t)).join("\n") + (targets.length > 8 ? `\n…and ${targets.length - 8} more` : "");
+    if (!await askConfirm(`Move ${targets.length} item${targets.length === 1 ? "" : "s"} to the ${process.platform === "win32" ? "Recycle Bin" : "Trash"}?`, list, "Move to Trash")) return { cancelled: true };
+    let moved = 0;
+    for (const target of targets) {
+      try { await shell.trashItem(target); moved += 1; } catch { /* reported by count */ }
+    }
+    return { moved, failed: targets.length - moved };
+  },
+  async killProcess({ pid, force, name }) {
+    if (!Number.isInteger(pid)) throw new Error("Invalid process id.");
+    const label = String(name ?? "").slice(0, 80);
+    if (!await askConfirm(`${force ? "Force quit" : "Quit"} ${label || "process"} (PID ${pid})?`, force ? "Unsaved work in this process will be lost." : "The process is asked to close. Unsaved work may be lost.", force ? "Force quit" : "Quit")) return { cancelled: true };
+    return ops.killProcess({ pid, force: Boolean(force) });
+  },
+  async openItem({ path: value }) {
+    const target = ops.absPath(value);
+    if (executableExtensions.has(path.extname(target).toLowerCase()) &&
+        !await askConfirm(`Run ${path.basename(target)}?`, "Only open programs you trust.", "Open")) return { cancelled: true };
+    const error = await shell.openPath(target);
+    if (error) throw new Error(error);
+    return { opened: true };
+  },
+  async revealItem({ path: value }) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
+  async chooseFolder() {
+    const result = await dialog.showOpenDialog(localWindow, { properties: ["openDirectory", "createDirectory"] });
+    return { path: result.canceled ? null : result.filePaths[0] };
+  },
+  async removeStartup({ id }) {
+    if (typeof id !== "string" || id.length > 4096) throw new Error("Invalid startup item.");
+    const registry = process.platform === "win32";
+    const label = registry ? id.split("\0")[1] : path.basename(id);
+    if (!await askConfirm(`Stop ${label} from starting at login?`, registry ? "The registry entry is deleted." : "The file is moved to the Trash and can be restored.", "Remove")) return { cancelled: true };
+    if (registry) await ops.removeRunKey(id);
+    else {
+      const target = ops.absPath(id);
+      const allowed = (await ops.startupItems()).find((item) => item.id === target && item.removable);
+      if (!allowed) throw new Error("That startup item cannot be removed here.");
+      await shell.trashItem(target);
+    }
+    return { removed: true };
+  }
+};
+
+ipcMain.handle("pulseops:op", async (event, name, args) => {
+  if (!isLocalFrame(event)) throw new Error("System tools are unavailable.");
+  if (typeof name !== "string" || (args !== undefined && (typeof args !== "object" || args === null))) throw new Error("Invalid request.");
+  const handler = Object.hasOwn(guardedOps, name) ? guardedOps[name] : Object.hasOwn(readOnlyOps, name) ? readOnlyOps[name] : null;
+  if (!handler) throw new Error("Unknown operation.");
+  return handler(args ?? {});
 });
 
 ipcMain.handle("pulseops:show-connect", (event) => {
