@@ -295,3 +295,9 @@ table.data th.num,table.data td.num{text-align:right}
 .ask input[type=text]{flex:1;min-width:220px;height:32px;padding:0 10px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg);color:var(--text);outline:none}
 .ask input[type=text]:focus{box-shadow:var(--ring)}
 .ask-body{margin-top:10px;padding:12px 14px;border-left:3px solid var(--accent);border-radius:4px}
+
+.setting-row{display:flex;justify-content:space-between;align-items:center;gap:24px;padding:12px 0;border-bottom:1px solid var(--border)}
+.setting-row:last-child{border-bottom:0}
+.setting-row p{margin:2px 0 0;max-width:560px}
+.setting-row .inline{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.welcome{border-left:3px solid var(--accent)}.welcome ul{margin:10px 0 14px;padding-left:18px;line-height:1.7}

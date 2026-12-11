@@ -1,12 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
 
 const SAMPLE_INTERVAL_MS = 10_000;
-const RETENTION_MS = 7 * 24 * 3600 * 1000;
+const MAX_RETENTION_MS = 30 * 24 * 3600 * 1000;
 const AUDIT_LIMIT = 200;
 
 export interface Bucket { t: number; cpu: number; cpuMax: number; memory: number; memoryMax: number; disk: number; netIn: number; netOut: number }
 
 export function openStore(file: string) {
+  let retentionMs = 7 * 24 * 3600 * 1000;
   const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -29,7 +30,7 @@ export function openStore(file: string) {
       insertSample.run(point.t, point.cpu, point.memory, point.disk, point.load, point.netIn ?? 0, point.netOut ?? 0);
     },
     history(rangeMs: number): { bucketMs: number; points: SamplePoint[] } {
-      const range = Math.min(Math.max(rangeMs, 60_000), RETENTION_MS);
+      const range = Math.min(Math.max(rangeMs, 60_000), retentionMs);
       const bucketMs = Math.max(SAMPLE_INTERVAL_MS, Math.ceil(range / 240 / SAMPLE_INTERVAL_MS) * SAMPLE_INTERVAL_MS);
       const rows = db.prepare(
         "SELECT CAST(t / ?1 AS INTEGER) * ?1 AS t, AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(disk) AS disk, AVG(load) AS load, AVG(net_in) AS netIn, AVG(net_out) AS netOut FROM samples WHERE t >= ?2 GROUP BY 1 ORDER BY 1"
@@ -37,7 +38,7 @@ export function openStore(file: string) {
       return { bucketMs, points: rows.map((r) => ({ t: Number(r.t), cpu: Math.round(r.cpu * 10) / 10, memory: Math.round(r.memory * 10) / 10, disk: Math.round(r.disk * 10) / 10, load: Math.round(r.load * 100) / 100, netIn: Math.round(Number(r.netIn ?? 0)), netOut: Math.round(Number(r.netOut ?? 0)) })) };
     },
     buckets(rangeMs: number, bucketMs: number): Bucket[] {
-      const range = Math.min(Math.max(rangeMs, 60_000), RETENTION_MS);
+      const range = Math.min(Math.max(rangeMs, 60_000), retentionMs);
       const offset = -new Date().getTimezoneOffset() * 60_000;
       const rows = db.prepare(
         "SELECT CAST((t + ?1) / ?2 AS INTEGER) * ?2 - ?1 AS t, AVG(cpu) AS cpu, MAX(cpu) AS cpuMax, AVG(memory) AS memory, MAX(memory) AS memoryMax, AVG(disk) AS disk, AVG(net_in) AS netIn, AVG(net_out) AS netOut FROM samples WHERE t >= ?3 GROUP BY 1 ORDER BY 1"
@@ -91,8 +92,9 @@ export function openStore(file: string) {
       const rows = db.prepare("SELECT app AS name, SUM(rx) AS rx, SUM(tx) AS tx FROM net_app_daily WHERE day >= ? GROUP BY app ORDER BY SUM(rx) + SUM(tx) DESC LIMIT 40").all(sinceDay) as unknown as AppUsageRow[];
       return rows.map((r) => ({ name: r.name, rx: Number(r.rx), tx: Number(r.tx) }));
     },
+    setRetentionDays(days: number): void { retentionMs = Math.min(Math.max(days, 1) * 24 * 3600 * 1000, MAX_RETENTION_MS); },
     prune(): void {
-      db.prepare("DELETE FROM samples WHERE t < ?").run(Date.now() - RETENTION_MS);
+      db.prepare("DELETE FROM samples WHERE t < ?").run(Date.now() - retentionMs);
       const cutoff = new Date(Date.now() - 400 * 86400000).toLocaleDateString("en-CA");
       db.prepare("DELETE FROM net_daily WHERE day < ?").run(cutoff);
       db.prepare("DELETE FROM net_app_daily WHERE day < ?").run(cutoff);
