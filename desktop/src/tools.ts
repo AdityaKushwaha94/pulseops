@@ -540,6 +540,71 @@ function storageRender(): void {
 
 /* ---------- Tabs ---------- */
 
+/* ---------- Battery ---------- */
+function miniChart(points: { t: number; v: number; on?: boolean }[], label: string): HTMLElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const w = 800, hgt = 160;
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${hgt}`);
+  svg.setAttribute("class", "minichart");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  for (const v of [0, 50, 100]) {
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", "0"); line.setAttribute("x2", String(w)); line.setAttribute("y1", String(hgt - (v / 100) * hgt)); line.setAttribute("y2", String(hgt - (v / 100) * hgt)); line.setAttribute("class", "grid");
+    svg.append(line);
+  }
+  if (points.length > 1) {
+    const t0 = points[0]!.t, span = Math.max(1, points[points.length - 1]!.t - t0);
+    const xy = (p: { t: number; v: number }): string => `${(((p.t - t0) / span) * w).toFixed(1)},${(hgt - (Math.min(100, Math.max(0, p.v)) / 100) * hgt).toFixed(1)}`;
+    const area = document.createElementNS(ns, "path");
+    area.setAttribute("d", `M${xy(points[0]!)} ${points.slice(1).map((p) => `L${xy(p)}`).join(" ")} L${w},${hgt} L0,${hgt} Z`);
+    area.setAttribute("class", "area");
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("points", points.map(xy).join(" "));
+    poly.setAttribute("class", "line");
+    svg.append(area, poly);
+  }
+  return svg as unknown as HTMLElement;
+}
+
+async function batteryLoad(): Promise<void> {
+  const root = $("#tab-battery");
+  try {
+    const data = await call("battery", { hours: 24 });
+    const info = data.info;
+    if (!info.present) { root.replaceChildren(panel("Battery", "No battery was found on this computer.")); return; }
+    const time = (mins: number): string => `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
+    const cards = h("div", { class: "cards" },
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Charge"), h("strong", {}, `${info.percent}%`), h("span", { class: "muted" }, info.state === "discharging" && info.minutesRemaining ? `${time(info.minutesRemaining)} left` : info.state)),
+      ...(info.healthPct !== null ? [h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Battery health"), h("strong", {}, `${info.healthPct}%`), h("span", { class: "muted" }, "of original capacity"))] : []),
+      ...(info.cycles !== null ? [h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Charge cycles"), h("strong", {}, String(info.cycles)))] : []),
+      ...(info.tempC !== null ? [h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Temperature"), h("strong", {}, `${info.tempC.toFixed(1)} °C`))] : []));
+    const chart = data.points.length > 1 ? miniChart(data.points.map((p) => ({ t: p.t, v: p.pct, on: p.charging })), "Battery charge over the last 24 hours") : h("p", { class: "muted" }, "Collecting battery history. A chart appears after a few minutes.");
+    const max = Math.max(1, ...data.apps.map((a) => a.avg));
+    const drain = data.appsSupported
+      ? (data.apps.length ? table<{ name: string; avg: number }>([
+          { key: "name", label: "App" },
+          { key: "avg", label: "Average energy impact", num: true, render: (r) => r.avg.toFixed(1) },
+          { key: "bar", label: "", render: (r) => h("div", { class: "sizebar" }, h("i", { style: `width:${Math.max(2, (r.avg / max) * 100)}%` })) }
+        ], data.apps) : h("p", { class: "muted" }, "Collected while running on battery. Unplug your charger for a few minutes to start."))
+      : h("p", { class: "muted" }, "Per-app battery use is available on macOS.");
+    root.replaceChildren(
+      panel("Battery", "Updated every minute", cards),
+      panel("Charge over the last 24 hours", "Drops while unplugged, rises while charging", chart),
+      panel("What drains your battery", `Average energy impact while on battery, last ${data.days === 1 ? "day" : `${data.days} days`}. Higher means more drain.`, drain));
+  } catch { /* toast shown */ }
+}
+
+async function batteryProbe(): Promise<void> {
+  try {
+    const data = await api.op("battery", { hours: 1 });
+    const button = document.querySelector<HTMLElement>("#nav-battery");
+    if (button) button.hidden = !data.info.present;
+  } catch { /* no battery page */ }
+}
+void batteryProbe();
+
 /* ---------- Settings ---------- */
 async function settingsLoad(): Promise<void> {
   const root = $("#tab-settings");
@@ -691,7 +756,7 @@ async function healthLoad(): Promise<void> {
   } catch { /* toast shown */ }
 }
 
-type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation" | "apps" | "health" | "settings";
+type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation" | "apps" | "health" | "settings" | "battery";
 const loaders: Record<Tab, () => Promise<void>> = {
   files: async () => { if (!files.data) await filesLoad(files.host.dirs.home); },
   processes: () => procsLoad(),
@@ -701,13 +766,14 @@ const loaders: Record<Tab, () => Promise<void>> = {
   automation: () => automationLoad(),
   apps: () => appsLoad(),
   health: () => healthLoad(),
-  settings: () => settingsLoad()
+  settings: () => settingsLoad(),
+  battery: () => batteryLoad()
 };
 
 const pageInfo: Record<string, [string, string, string]> = {
   overview: ["Overview", "Live health of this computer", "layout"], processes: ["Activity", "Everything running right now", "cpu"], network: ["Network", "Who is connected, and how much they use", "globe"],
   files: ["Files", "Browse, search and tidy up", "folder"], apps: ["Apps", "Installed apps and clean removal", "grid"], startup: ["Startup", "What opens when you sign in, and background services", "power"],
-  storage: ["Storage", "See what is filling your disk", "disk"], automation: ["Rules", "Let PulseOps act for you, and see what it did", "zap"], health: ["Security", "Is this computer safe and healthy?", "shield"], settings: ["Settings", "Notifications, history and startup", "gear"]
+  storage: ["Storage", "See what is filling your disk", "disk"], automation: ["Rules", "Let PulseOps act for you, and see what it did", "zap"], health: ["Security", "Is this computer safe and healthy?", "shield"], battery: ["Battery", "Charge, health and what drains it", "battery"], settings: ["Settings", "Notifications, history and startup", "gear"]
 };
 let currentTab = "overview";
 

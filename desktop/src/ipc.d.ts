@@ -123,3 +123,9 @@ interface OpMap {
   exportSettings: { args: Record<string, never>; result: Cancellable & { path?: string } };
   importSettings: { args: Record<string, never>; result: Cancellable & { rules?: number } };
 }
+
+interface BatteryInfo { present: boolean; percent: number; state: string; minutesRemaining: number | null; cycles: number | null; healthPct: number | null; tempC: number | null }
+interface BatteryPoint { t: number; pct: number; charging: boolean }
+interface OpMap {
+  battery: { args: { hours?: number }; result: { info: BatteryInfo; points: BatteryPoint[]; apps: { name: string; avg: number }[]; appsSupported: boolean; days: number } };
+}

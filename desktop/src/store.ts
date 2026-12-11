@@ -16,6 +16,9 @@ export function openStore(file: string) {
     CREATE TABLE IF NOT EXISTS net_daily (day TEXT PRIMARY KEY, rx INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS net_app_daily (day TEXT NOT NULL, app TEXT NOT NULL, rx INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, app));
     CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS battery (t INTEGER PRIMARY KEY, pct REAL NOT NULL, charging INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS battery_app_daily (day TEXT NOT NULL, app TEXT NOT NULL, total REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, app));
+    CREATE TABLE IF NOT EXISTS battery_samples (day TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0);
   `);
   const columns = (db.prepare("PRAGMA table_info(samples)").all() as unknown as { name: string }[]).map((c) => c.name);
   if (!columns.includes("net_in")) db.exec("ALTER TABLE samples ADD COLUMN net_in REAL NOT NULL DEFAULT 0; ALTER TABLE samples ADD COLUMN net_out REAL NOT NULL DEFAULT 0;");
@@ -93,7 +96,31 @@ export function openStore(file: string) {
       return rows.map((r) => ({ name: r.name, rx: Number(r.rx), tx: Number(r.tx) }));
     },
     setRetentionDays(days: number): void { retentionMs = Math.min(Math.max(days, 1) * 24 * 3600 * 1000, MAX_RETENTION_MS); },
+    addBattery(t: number, pct: number, charging: boolean): void {
+      db.prepare("INSERT OR REPLACE INTO battery (t, pct, charging) VALUES (?, ?, ?)").run(t, pct, charging ? 1 : 0);
+    },
+    batteryHistory(rangeMs: number): BatteryPoint[] {
+      const range = Math.min(Math.max(rangeMs, 60_000), retentionMs);
+      const bucket = Math.max(60_000, Math.ceil(range / 240 / 60_000) * 60_000);
+      const rows = db.prepare("SELECT CAST(t / ?1 AS INTEGER) * ?1 AS t, AVG(pct) AS pct, MAX(charging) AS charging FROM battery WHERE t >= ?2 GROUP BY 1 ORDER BY 1").all(bucket, Date.now() - range) as unknown as { t: number; pct: number; charging: number }[];
+      return rows.map((r) => ({ t: Number(r.t), pct: Math.round(Number(r.pct) * 10) / 10, charging: Number(r.charging) === 1 }));
+    },
+    addBatteryApps(day: string, rows: { name: string; score: number }[]): void {
+      db.prepare("INSERT INTO battery_samples (day, n) VALUES (?1, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1").run(day);
+      const stmt = db.prepare("INSERT INTO battery_app_daily (day, app, total) VALUES (?1, ?2, ?3) ON CONFLICT(day, app) DO UPDATE SET total = total + ?3");
+      for (const r of rows.slice(0, 25)) stmt.run(day, r.name.slice(0, 120), r.score);
+    },
+    batteryApps(sinceDay: string): { name: string; avg: number }[] {
+      const n = Number((db.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM battery_samples WHERE day >= ?").get(sinceDay) as unknown as { n: number }).n);
+      if (!n) return [];
+      const rows = db.prepare("SELECT app AS name, SUM(total) AS total FROM battery_app_daily WHERE day >= ? GROUP BY app ORDER BY SUM(total) DESC LIMIT 10").all(sinceDay) as unknown as { name: string; total: number }[];
+      return rows.map((r) => ({ name: r.name, avg: Math.round((Number(r.total) / n) * 10) / 10 }));
+    },
     prune(): void {
+      db.prepare("DELETE FROM battery WHERE t < ?").run(Date.now() - retentionMs);
+      const batteryCutoff = new Date(Date.now() - retentionMs).toLocaleDateString("en-CA");
+      db.prepare("DELETE FROM battery_app_daily WHERE day < ?").run(batteryCutoff);
+      db.prepare("DELETE FROM battery_samples WHERE day < ?").run(batteryCutoff);
       db.prepare("DELETE FROM samples WHERE t < ?").run(Date.now() - retentionMs);
       const cutoff = new Date(Date.now() - 400 * 86400000).toLocaleDateString("en-CA");
       db.prepare("DELETE FROM net_daily WHERE day < ?").run(cutoff);
