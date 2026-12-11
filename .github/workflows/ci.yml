@@ -35,6 +35,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm run config:check
+      - run: npm run desktop:typecheck
+      - run: npm run desktop:build
       - name: Apply PostgreSQL migrations
         run: npm run migrate
         env:

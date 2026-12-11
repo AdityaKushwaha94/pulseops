@@ -1,0 +1,55 @@
+interface DirEntry { name: string; dir: boolean; link: boolean; size: number; mtime: number }
+interface DirListing { path: string; parent: string | null; entries: DirEntry[]; truncated: boolean }
+interface SearchResult { results: { path: string; dir: boolean }[]; partial: boolean }
+interface SizeRow { name: string; dir: boolean; bytes: number; partial: boolean }
+interface CleanupTarget { label: string; path: string; bytes: number; partial: boolean; missing?: boolean }
+interface ProcessRow { pid: number; ppid?: number; name: string; user: string; cpu: number; memKb: number }
+interface NetInterface { name: string; family: string; address: string; mac: string; internal: boolean }
+interface Connection { pid: number; process: string; local: string; remote: string }
+interface StartupItem { id: string; name: string; scope: string; kind: string; removable: boolean; path?: string; detail?: string }
+interface HostInfo { platform: string; sep: string; dirs: { home: string; desktop: string; documents: string; downloads: string } }
+interface Thresholds { cpu: number; memory: number; disk: number }
+interface SamplePoint { t: number; cpu: number; memory: number; disk: number; load: number }
+interface AlertRecord { id: number; metric: "cpu" | "memory" | "disk"; threshold: number; peak: number; openedAt: number; resolvedAt: number | null }
+interface LocalSnapshot {
+  host: { name: string; platform: string; arch: string; cpus: number; memoryBytes: number; uptime: number };
+  thresholds: Thresholds;
+  history: SamplePoint[];
+  alerts: AlertRecord[];
+}
+interface Cancellable { cancelled?: true }
+
+interface OpMap {
+  hostInfo: { args: Record<string, never>; result: HostInfo };
+  listDir: { args: { path: string }; result: DirListing };
+  search: { args: { root: string; query: string }; result: SearchResult };
+  sizes: { args: { path: string }; result: { path: string; rows: SizeRow[] } };
+  targets: { args: Record<string, never>; result: CleanupTarget[] };
+  processes: { args: Record<string, never>; result: ProcessRow[] };
+  interfaces: { args: Record<string, never>; result: NetInterface[] };
+  connections: { args: { state: "LISTEN" | "ESTABLISHED" }; result: Connection[] };
+  ping: { args: { host: string }; result: { output: string } };
+  lookup: { args: { host: string }; result: { addresses: string[] } };
+  startupItems: { args: Record<string, never>; result: StartupItem[] };
+  makeFolder: { args: { folder: string; name: string }; result: { path: string } };
+  renameItem: { args: { source: string; name: string }; result: { path: string } };
+  copyItem: { args: { source: string; folder: string; name?: string }; result: { path: string } };
+  moveItem: { args: { source: string; folder: string; name?: string }; result: { path: string } };
+  trash: { args: { paths: string[] }; result: Cancellable & { moved?: number; failed?: number } };
+  killProcess: { args: { pid: number; name?: string; force?: boolean }; result: Cancellable & { pid?: number } };
+  openItem: { args: { path: string }; result: Cancellable & { opened?: true } };
+  revealItem: { args: { path: string }; result: { revealed: true } };
+  chooseFolder: { args: Record<string, never>; result: { path: string | null } };
+  removeStartup: { args: { id: string }; result: Cancellable & { removed?: true } };
+}
+
+interface PulseOpsDesktop {
+  getConnection(): Promise<{ url: string; message: string }>;
+  connect(url: string): Promise<{ connected: true }>;
+  startLocal(): Promise<{ connected: true }>;
+  getLocalState(): Promise<LocalSnapshot>;
+  setThresholds(value: Thresholds): Promise<Thresholds>;
+  op<K extends keyof OpMap>(name: K, args: OpMap[K]["args"]): Promise<OpMap[K]["result"]>;
+  showConnect(): Promise<void>;
+  onSample(callback: (payload: { point: SamplePoint; alerts: AlertRecord[] }) => void): void;
+}

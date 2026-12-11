@@ -6,6 +6,18 @@ Choose **Monitor this computer** on the first screen (or File → Monitor this c
 
 The Electron client provides a native window for an existing PulseOps service. The API, PostgreSQL database, Redis, and host agents remain separate deployment components. A desktop installation is not a local monitoring server.
 
+### System tools (standalone mode)
+
+Standalone mode adds six tabs: Overview, Files, Processes, Network, Startup, and Storage.
+
+- **Files:** browse, search, create folders, rename, copy, move, open, reveal, and move to the Trash or Recycle Bin. Copy and move never overwrite.
+- **Processes:** sortable live list, with Quit and Force quit.
+- **Network:** interfaces, listening ports and active connections with their processes, ping, and DNS lookup.
+- **Startup:** list login items; remove user-level ones.
+- **Storage:** measure caches, logs, Trash and Downloads, inspect any folder by size, and move selected items to the Trash.
+
+Safety model: every operation is an allowlisted IPC call accepted only from the local dashboard page. Deleting, quitting a process, removing a startup item, and opening a program file always show a native confirmation dialog that the page cannot bypass. Deletes go to the Trash, never permanent removal. The filesystem root, the home folder, its main folders, and operating system folders cannot be moved, renamed, or removed from the app. Operations run with the signed-in user's own permissions; the app does not elevate privileges. Windows and Linux code paths are written but have only been exercised on macOS.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

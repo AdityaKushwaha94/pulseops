@@ -7,6 +7,7 @@
   <title>PulseOps</title>
   <link rel="stylesheet" href="pulseops://app/local.css">
   <script src="pulseops://app/local.js" defer></script>
+  <script src="pulseops://app/tools.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -18,7 +19,10 @@
       <button id="server" class="ghost" type="button">Connect to a server</button>
     </div>
   </header>
-  <main>
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <button data-tab="overview" class="active">Overview</button><button data-tab="files">Files</button><button data-tab="processes">Processes</button><button data-tab="network">Network</button><button data-tab="startup">Startup</button><button data-tab="storage">Storage</button>
+  </nav>
+  <main id="tab-overview" class="tab active">
     <section class="stats" id="stats"></section>
     <section class="panel chart-panel">
       <div class="panel-head"><div><h2>Resource utilization</h2><p id="chart-caption">Last few minutes on this computer</p></div>
@@ -36,5 +40,12 @@
         </form></section>
     </div>
   </main>
+  <main id="tab-files" class="tab"></main>
+  <main id="tab-processes" class="tab"></main>
+  <main id="tab-network" class="tab"></main>
+  <main id="tab-startup" class="tab"></main>
+  <main id="tab-storage" class="tab"></main>
+  <dialog id="ask"><form method="dialog"><h2 id="ask-title"></h2><input id="ask-input" maxlength="255" autocomplete="off"><div class="dialog-actions"><button class="ghost" value="cancel">Cancel</button><button class="primary" value="ok">OK</button></div></form></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

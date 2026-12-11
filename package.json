@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Distributed host monitoring service and secure PulseOps desktop client",
-  "main": "desktop/main.cjs",
+  "main": "desktop/dist/main.js",
   "engines": {
     "node": ">=22.13.0"
   },
@@ -20,9 +20,11 @@
     "agent": "node dist/agent.js",
     "load:provision": "node scripts/provision-load-users.mjs",
     "load:cleanup": "node scripts/cleanup-load-users.mjs",
-    "desktop": "electron .",
-    "desktop:dir": "electron-builder --dir",
-    "desktop:dist": "electron-builder"
+    "desktop": "npm run desktop:build && electron .",
+    "desktop:dir": "npm run desktop:build && electron-builder --dir",
+    "desktop:dist": "npm run desktop:build && electron-builder",
+    "desktop:build": "node scripts/build-desktop.mjs",
+    "desktop:typecheck": "tsc -p desktop/tsconfig.main.json --noEmit && tsc -p desktop/tsconfig.renderer.json --noEmit"
   },
   "dependencies": {
     "@prometheus-io/client": "^0.16.1",
@@ -69,11 +71,16 @@
     "npmRebuild": false,
     "artifactName": "PulseOps-${version}-${os}-${arch}.${ext}",
     "mac": {
-      "target": ["dmg", "zip"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "category": "public.app-category.utilities"
     },
     "win": {
-      "target": ["nsis"]
+      "target": [
+        "nsis"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -83,8 +90,15 @@
       "createStartMenuShortcut": true
     },
     "linux": {
-      "target": ["AppImage", "deb"],
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "category": "Network"
-    }
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ]
   }
 }

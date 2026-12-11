@@ -4,5 +4,5 @@
   "private": true,
   "author": "PulseOps",
   "description": "Secure desktop client for a PulseOps monitoring service",
-  "main": "main.cjs"
+  "main": "dist/main.js"
 }
