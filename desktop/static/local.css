@@ -97,3 +97,6 @@ dialog::backdrop{background:#0008}.dialog-actions{display:flex;justify-content:f
 .tile{position:absolute;box-sizing:border-box;padding:6px 8px;overflow:hidden;border:2px solid var(--panel);background:color-mix(in srgb,var(--green) calc(38% - var(--shade)),var(--panel));color:var(--ink);font-size:12px;display:flex;flex-direction:column;gap:2px}
 .tile.dir{cursor:pointer}.tile.dir:hover{filter:brightness(1.15)}
 .tile strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile span{color:var(--muted)}
+
+.health{border-left:4px solid var(--line)}.health.ok{border-left-color:var(--green)}.health.warn{border-left-color:var(--red)}.health.warn strong{color:var(--red)}.health.unknown{border-left-color:var(--amber)}
+.health strong{font-size:16px}.health button{margin-top:8px}
