@@ -82,3 +82,10 @@ interface OpMap {
   largeFiles: { args: { root: string; minBytes?: number }; result: { files: FoundFile[]; partial: boolean; scanned: number } };
   duplicates: { args: { root: string; minBytes: number }; result: { groups: { bytes: number; files: { path: string; mtime: number }[] }[]; reclaimable: number; partial: boolean; scanned: number } };
 }
+
+interface HealthCheck { id: string; label: string; status: "ok" | "warn" | "unknown"; detail: string; canOpenSettings: boolean }
+interface OpMap {
+  health: { args: Record<string, never>; result: { platform: string; checks: HealthCheck[] } };
+  checkUpdates: { args: Record<string, never>; result: { supported: boolean; updates: string[]; note: string } };
+  openSecuritySettings: { args: { id: string }; result: { opened: true } };
+}

@@ -3,6 +3,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, sess
 import * as ops from "./ops";
 import * as apps from "./apps";
 import * as scan from "./scan";
+import * as health from "./health";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -398,6 +399,8 @@ const readOnlyOps: Record<string, Handler> = {
   auditLog: () => store?.auditLog() ?? [],
   largeFiles: scan.largeFiles,
   duplicates: scan.duplicates,
+  health: () => health.healthReport(),
+  checkUpdates: () => health.checkUpdates(),
   apps: () => apps.listApps(),
   appDetails: ({ path: value }: OpMap["appDetails"]["args"]) => apps.appDetails(value),
   netUsage: () => apps.netUsage(),
@@ -450,6 +453,13 @@ const guardedOps: Record<string, Handler> = {
     const saved = store.saveRule(clean);
     audit("rule.save", `${saved.name} (${saved.action})`);
     return { rule: saved };
+  },
+  async openSecuritySettings({ id }: OpMap["openSecuritySettings"]["args"]) {
+    const link = Object.hasOwn(health.settingsLinks, String(id)) ? health.settingsLinks[String(id)] : undefined;
+    if (!link) throw new Error("There is no settings page for that item.");
+    await shell.openExternal(link);
+    audit("settings.open", String(id));
+    return { opened: true };
   },
   async openAppSettings() {
     await shell.openExternal(process.platform === "win32" ? "ms-settings:appsfeatures" : "x-apple.systempreferences:com.apple.preference.general");

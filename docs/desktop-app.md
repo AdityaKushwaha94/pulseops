@@ -35,6 +35,10 @@ Safety model: every operation is an allowlisted IPC call accepted only from the 
 
 The Storage tab inspects any folder as a list or a treemap (click a folder tile to drill in), finds the largest files, and finds duplicate files by content (size, then a hash of the first 64 KB, then a full SHA-256). Scans stop after about 25 seconds and say so. They skip symlinks, `.git`, `node_modules`, app bundles, photo libraries, and the macOS `~/Library` folder, and refuse system folders. Removal always goes through the confirmation dialog and the Trash, and the page refuses to select every copy in a duplicate group.
 
+### Health and security
+
+A read-only tab of checks the OS exposes to a normal user: firewall, disk encryption, Gatekeeper and System Integrity Protection (macOS), Defender and BitLocker (Windows), disk SMART status, battery condition, thermal pressure, uptime, and free space. Items that need attention link to the right system settings page; **Check for system updates** runs `softwareupdate -l` on macOS. PulseOps does not install a privileged helper, so temperatures, fan speeds, firewall changes and full SMART data are out of scope by design.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

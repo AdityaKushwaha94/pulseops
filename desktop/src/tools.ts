@@ -524,7 +524,29 @@ function appsRender(): void {
   if (focused) filterInput.focus();
 }
 
-type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation" | "apps";
+/* ---------- Health ---------- */
+async function healthLoad(): Promise<void> {
+  const root = $("#tab-health");
+  if (!root.hasChildNodes()) root.replaceChildren(panel("Health and security", "Checking…"));
+  try {
+    const report = await call("health", {});
+    const updates = h("p", { class: "muted" }, "");
+    const checkUpdates = (): void => {
+      updates.textContent = "Checking for updates. This can take up to a minute…";
+      call("checkUpdates", {}).then((r) => { updates.textContent = r.updates.length ? `${r.updates.length} update${r.updates.length === 1 ? "" : "s"} available: ${r.updates.join(", ")}` : r.note; }).catch(() => { updates.textContent = "Could not check for updates."; });
+    };
+    const cards = h("div", { class: "cards" }, ...report.checks.map((c) => h("div", { class: `card-mini health ${c.status}` },
+      h("span", { class: "muted" }, c.label), h("strong", {}, c.status === "ok" ? "OK" : c.status === "warn" ? "Needs attention" : "Unknown"), h("span", { class: "muted" }, c.detail),
+      c.canOpenSettings ? h("button", { class: "ghost small", onclick: () => void call("openSecuritySettings", { id: c.id }).catch(() => { /* toast shown */ }) }, "Open settings") : null)));
+    const warnings = report.checks.filter((c) => c.status === "warn").length;
+    root.replaceChildren(
+      panel("Health and security", warnings ? `${warnings} item${warnings === 1 ? "" : "s"} need attention.` : "Nothing needs attention.", cards,
+        h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void healthLoad() }, "↻ Re-check"), h("button", { class: "ghost small", onclick: checkUpdates }, "Check for system updates")), updates),
+      panel("What this tab cannot do", null, h("p", { class: "muted" }, "PulseOps reads what the operating system shows to a normal user and opens the right settings page for changes. Temperatures, fan speeds, firewall changes and full disk diagnostics need administrator access, which PulseOps does not request or install.")));
+  } catch { /* toast shown */ }
+}
+
+type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation" | "apps" | "health";
 const loaders: Record<Tab, () => Promise<void>> = {
   files: async () => { if (!files.data) await filesLoad(files.host.dirs.home); },
   processes: () => procsLoad(),
@@ -532,7 +554,8 @@ const loaders: Record<Tab, () => Promise<void>> = {
   startup: () => startupLoad(),
   storage: () => storageLoad(),
   automation: () => automationLoad(),
-  apps: () => appsLoad()
+  apps: () => appsLoad(),
+  health: () => healthLoad()
 };
 
 function show(tab: string): void {
