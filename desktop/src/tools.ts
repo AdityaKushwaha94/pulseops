@@ -294,13 +294,53 @@ function storageRender(): void {
 }
 
 /* ---------- Tabs ---------- */
-type Tab = "files" | "processes" | "network" | "startup" | "storage";
+/* ---------- Automation ---------- */
+async function automationLoad(): Promise<void> {
+  const root = $("#tab-automation");
+  try {
+    const [rules, log] = await Promise.all([call("listRules", {}), call("auditLog", {})]);
+    const field = (label: string, control: HTMLElement): HTMLElement => h("label", {}, label, control);
+    const name = h("input", { placeholder: "Runaway browser", maxLength: 60 });
+    const metric = h("select", {}, h("option", { value: "cpu" }, "CPU"), h("option", { value: "memory" }, "Memory"), h("option", { value: "disk" }, "Disk"));
+    const threshold = h("input", { type: "number", min: 1, max: 100, value: "90" });
+    const seconds = h("input", { type: "number", min: 10, max: 86400, value: "300" });
+    const action = h("select", {}, h("option", { value: "notify" }, "Send a notification"), h("option", { value: "quit-process" }, "Quit an app"));
+    const proc = h("input", { placeholder: "Exact app name, e.g. Google Chrome", maxLength: 80 });
+    const sync = (): void => { proc.disabled = action.value !== "quit-process"; };
+    action.addEventListener("change", sync);
+    sync();
+    const add = (): void => {
+      call("saveRule", { rule: { name: name.value, metric: metric.value as AutomationRule["metric"], threshold: Number(threshold.value), forSeconds: Number(seconds.value), action: action.value as AutomationRule["action"], processName: proc.value, enabled: true } })
+        .then((r) => { if (r.rule) { toast("Rule saved."); void automationLoad(); } }).catch(() => { /* toast shown */ });
+    };
+    const toggle = (rule: AutomationRule) => () => {
+      call("saveRule", { rule: { ...rule, enabled: !rule.enabled } }).then((r) => { if (!r.cancelled) void automationLoad(); }).catch(() => { /* toast shown */ });
+    };
+    const remove = (rule: AutomationRule) => () => { call("deleteRule", { id: rule.id }).then(() => automationLoad()).catch(() => { /* toast shown */ }); };
+    root.replaceChildren(
+      panel("Automation rules", "Do something when a metric stays above its limit. Each rule waits 10 minutes before it can fire again.",
+        h("div", { class: "rule-form" }, field("Name", name), field("Metric", metric), field("Above %", threshold), field("For (seconds)", seconds), field("Action", action), field("App to quit", proc), h("button", { class: "primary", onclick: add }, "Add rule")),
+        table<AutomationRule>([
+          { key: "name", label: "Rule" },
+          { key: "cond", label: "When", render: (r) => `${r.metric.toUpperCase()} above ${r.threshold}% for ${r.forSeconds}s` },
+          { key: "act", label: "Then", render: (r) => (r.action === "notify" ? "Notify" : `Quit ${r.processName}`) },
+          { key: "on", label: "Status", render: (r) => (r.enabled ? "On" : "Off") },
+          { key: "ctl", label: "", render: (r) => h("span", {}, h("button", { class: "ghost small", onclick: toggle(r) }, r.enabled ? "Turn off" : "Turn on"), " ", h("button", { class: "ghost small danger", onclick: remove(r) }, "Delete")) }
+        ], rules, { empty: "No rules yet." })),
+      panel("Activity log", "Every change PulseOps made on your behalf, newest first", table<AuditEntry>([
+        { key: "t", label: "When", render: (e) => new Date(e.t).toLocaleString() }, { key: "action", label: "Action" }, { key: "detail", label: "Details" }
+      ], log, { empty: "Nothing yet." })));
+  } catch { /* toast shown */ }
+}
+
+type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation";
 const loaders: Record<Tab, () => Promise<void>> = {
   files: async () => { if (!files.data) await filesLoad(files.host.dirs.home); },
   processes: () => procsLoad(),
   network: () => networkLoad(),
   startup: () => startupLoad(),
-  storage: () => storageLoad()
+  storage: () => storageLoad(),
+  automation: () => automationLoad()
 };
 
 function show(tab: string): void {
