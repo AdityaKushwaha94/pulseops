@@ -1,6 +1,7 @@
 import os from "node:os";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import * as ops from "./ops";
+import * as apps from "./apps";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -394,6 +395,10 @@ const readOnlyOps: Record<string, Handler> = {
   listRules: () => store?.rules() ?? [],
   deleteRule: ({ id }: OpMap["deleteRule"]["args"]) => { if (!store || !Number.isInteger(id)) throw new Error("Invalid rule."); store.deleteRule(id); audit("rule.delete", `rule ${id}`); return { deleted: true }; },
   auditLog: () => store?.auditLog() ?? [],
+  apps: () => apps.listApps(),
+  appDetails: ({ path: value }: OpMap["appDetails"]["args"]) => apps.appDetails(value),
+  netUsage: () => apps.netUsage(),
+  services: () => apps.services(),
   makeFolder: ops.makeFolder, renameItem: ops.renameItem, copyItem: ops.copyItem, moveItem: ops.moveItem
 };
 
@@ -442,6 +447,25 @@ const guardedOps: Record<string, Handler> = {
     const saved = store.saveRule(clean);
     audit("rule.save", `${saved.name} (${saved.action})`);
     return { rule: saved };
+  },
+  async openAppSettings() {
+    await shell.openExternal(process.platform === "win32" ? "ms-settings:appsfeatures" : "x-apple.systempreferences:com.apple.preference.general");
+    return { opened: true };
+  },
+  async uninstallApp({ path: value, leftovers }: OpMap["uninstallApp"]["args"]) {
+    if (!Array.isArray(leftovers) || leftovers.length > 50) throw new Error("Invalid selection.");
+    const appPath = path.normalize(String(value));
+    const known = await apps.appLeftovers(appPath);
+    const chosen = known.leftovers.filter((item) => leftovers.includes(item.path));
+    const list = [path.basename(appPath), ...chosen.map((item) => `~/Library/${item.label}`)].join("\n");
+    if (!await askConfirm(`Move ${path.basename(appPath, ".app")} and ${chosen.length} related item${chosen.length === 1 ? "" : "s"} to the Trash?`, list, "Move to Trash")) return { cancelled: true };
+    let trashed = 0;
+    let failed = 0;
+    for (const target of [appPath, ...chosen.map((item) => item.path)]) {
+      try { await shell.trashItem(target); trashed += 1; } catch { failed += 1; }
+    }
+    audit("app.uninstall", `${path.basename(appPath)}: ${trashed} item(s) moved to the trash, ${failed} failed`);
+    return { trashed, failed };
   },
   async revealItem({ path: value }: OpMap["revealItem"]["args"]) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
   async chooseFolder() {
