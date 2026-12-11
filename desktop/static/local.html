@@ -83,9 +83,10 @@
           <section class="panel" id="insights">
             <div class="panel-head">
               <div><h2>Summary</h2><p id="insight-sub">A plain-language read of this computer. Runs on this device only.</p></div>
-              <div class="panel-tools"><select id="insight-model" class="select" aria-label="Summary source"><option value="">Built-in analysis</option></select><button id="insight-run" class="btn primary" type="button"><svg><use href="#i-zap"/></svg>Summarize</button></div>
+              <div class="panel-tools"><select id="insight-model" class="select" aria-label="Summary source"><option value="">Built-in analysis</option></select><button id="diagnose-run" class="btn" type="button"><svg><use href="#i-search"/></svg>Why is it slow?</button><button id="insight-run" class="btn primary" type="button"><svg><use href="#i-zap"/></svg>Summarize</button></div>
             </div>
             <div id="insight-body" class="insight-body">Collecting data…</div>
+            <div id="diagnose-body" class="diagnose" hidden></div>
             <details class="facts"><summary>What was analyzed</summary><pre id="insight-facts" class="out"></pre></details>
           </section>
           <section class="panel">
@@ -97,6 +98,10 @@
               </div>
             </div>
             <div id="chart" class="chart"></div>
+          </section>
+          <section class="panel" id="watch" hidden>
+            <div class="panel-head"><div><h2>Keep an eye on</h2><p>Apps whose memory keeps growing and may be leaking</p></div></div>
+            <div id="watch-list" class="watch"></div>
           </section>
           <section class="panel" id="focus">
             <div class="panel-head">

@@ -56,6 +56,13 @@ export function openStore(file: string) {
     deleteRule(id: number): void {
       db.prepare("DELETE FROM rules WHERE id = ?").run(id);
     },
+    baseline(): { ready: boolean; cpu: number; memory: number; disk: number; samples: number } {
+      const row = db.prepare(
+        "SELECT COUNT(*) AS n, AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(disk) AS disk FROM samples WHERE t < ? AND CAST(strftime('%H', t / 1000, 'unixepoch', 'localtime') AS INTEGER) = CAST(strftime('%H', 'now', 'localtime') AS INTEGER)"
+      ).get(Date.now() - 3600_000) as unknown as { n: number; cpu: number | null; memory: number | null; disk: number | null };
+      const n = Number(row.n);
+      return { ready: n >= 60 && row.cpu !== null, cpu: Math.round(Number(row.cpu ?? 0)), memory: Math.round(Number(row.memory ?? 0)), disk: Math.round(Number(row.disk ?? 0)), samples: n };
+    },
     prune(): void {
       db.prepare("DELETE FROM samples WHERE t < ?").run(Date.now() - RETENTION_MS);
     },

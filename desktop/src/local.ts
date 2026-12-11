@@ -12,6 +12,7 @@ const labels: Record<MetricKey, string> = { cpu: "CPU", memory: "Memory", disk: 
 if (navigator.userAgent.includes("Mac")) document.body.classList.add("mac");
 $("#palette-kbd").textContent = navigator.userAgent.includes("Mac") ? "⌘K" : "Ctrl K";
 
+let baselineData: OpMap["baseline"]["result"] | null = null;
 let chartPoints: SamplePoint[] | null = null;
 let rangeLabel = "Live";
 let rangeMs = 0;
@@ -55,7 +56,7 @@ function renderStats(): void {
     top.append(el("span", "stat-label", labels[key]), el("span", `chip ${hot ? "warn" : value !== null && value > limit * 0.8 ? "amber" : ""}`, hot ? "High" : value !== null && value > limit * 0.8 ? "Busy" : "Normal"));
     const big = el("div", "stat-value", value === null ? "—" : value.toFixed(1));
     if (value !== null) big.append(el("small", "", "%"));
-    card.append(top, big, spark(state.history.slice(-60).map((p) => p[key])), el("div", "stat-foot", `Warns at ${limit}%`));
+    card.append(top, big, spark(state.history.slice(-60).map((p) => p[key])), el("div", "stat-foot", baselineData?.ready ? `Usually ${baselineData[key]}% at this hour · warns at ${limit}%` : `Warns at ${limit}%`));
     stats.append(card);
   }
   const load = el("article", "stat");
@@ -438,6 +439,48 @@ $<HTMLFormElement>("#thresholds").addEventListener("submit", async (event) => {
     feedback.textContent = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Could not save.";
   }
 });
+
+/* ---------- Diagnose, baseline, watchlist ---------- */
+async function runDiagnose(): Promise<void> {
+  const button = $<HTMLButtonElement>("#diagnose-run");
+  const box = $("#diagnose-body");
+  button.disabled = true;
+  box.hidden = false;
+  box.replaceChildren(el("p", "muted", "Checking CPU, memory, disk, heat and startup…"));
+  try {
+    const result = await api.op("diagnose", {});
+    box.replaceChildren(el("h3", "", result.headline));
+    for (const f of result.findings) {
+      const card = el("div", "finding");
+      card.append(el("span", `chip ${f.severity === "high" ? "warn" : f.severity === "medium" ? "amber" : "muted-chip"}`, f.severity === "high" ? "Big" : f.severity === "medium" ? "Medium" : "Small"), el("strong", "", f.title), el("span", "", f.evidence), el("em", "", f.advice));
+      box.append(card);
+    }
+  } catch (error) {
+    box.replaceChildren(el("p", "muted", error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Could not check."));
+  } finally { button.disabled = false; }
+}
+$("#diagnose-run").addEventListener("click", () => void runDiagnose());
+
+async function refreshBaseline(): Promise<void> { try { baselineData = await api.op("baseline", {}); renderStats(); } catch { /* optional */ } }
+async function refreshWatch(): Promise<void> {
+  try {
+    const list = await api.op("watchlist", {});
+    $("#watch").hidden = list.length === 0;
+    const host = $("#watch-list");
+    host.replaceChildren();
+    for (const s of list) {
+      const row = el("div");
+      const left = el("div");
+      left.style.display = "grid";
+      left.append(el("b", "", s.name), el("span", "", `Grew by about ${Math.round(s.growthMb)} MB in ${Math.round(s.minutes)} minutes (${Math.round(s.perHourMb)} MB per hour)`));
+      row.append(left, el("span", "chip amber", `${s.nowGb.toFixed(1)} GB now`));
+      host.append(row);
+    }
+  } catch { /* optional */ }
+}
+setTimeout(() => { void refreshBaseline(); void refreshWatch(); }, 5000);
+setInterval(() => void refreshBaseline(), 300_000);
+setInterval(() => void refreshWatch(), 60_000);
 
 /* ---------- Summary ---------- */
 let insightModelsLoaded = false;

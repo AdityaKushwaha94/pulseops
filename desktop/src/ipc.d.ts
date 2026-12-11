@@ -94,3 +94,11 @@ interface OpMap {
 interface OpMap {
   insights: { args: { model?: string | null }; result: { source: "rules" | "model"; model: string; text: string; facts: string; models: string[]; note: string } };
 }
+
+interface Finding { id: string; severity: "high" | "medium" | "low"; title: string; evidence: string; advice: string }
+interface Suspect { name: string; growthMb: number; perHourMb: number; minutes: number; nowGb: number }
+interface OpMap {
+  diagnose: { args: Record<string, never>; result: { headline: string; findings: Finding[] } };
+  baseline: { args: Record<string, never>; result: { ready: boolean; cpu: number; memory: number; disk: number; samples: number } };
+  watchlist: { args: Record<string, never>; result: Suspect[] };
+}
