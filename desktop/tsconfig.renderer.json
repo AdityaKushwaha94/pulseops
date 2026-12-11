@@ -3,5 +3,5 @@
     "target": "ES2022", "module": "None", "lib": ["ES2023", "DOM", "DOM.Iterable"], "types": [],
     "strict": true, "noUncheckedIndexedAccess": true, "skipLibCheck": true, "rootDir": "src", "outDir": "dist"
   },
-  "files": ["src/ipc.d.ts", "src/renderer-globals.d.ts", "src/connect.ts", "src/local.ts", "src/tools.ts"]
+  "files": ["src/ipc.d.ts", "src/renderer-globals.d.ts", "src/connect.ts", "src/local.ts", "src/tools.ts", "src/mini.ts"]
 }

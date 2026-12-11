@@ -1,0 +1,21 @@
+:root{color-scheme:light dark;--bg:#fff;--surface:#f1f3f3;--border:#e3e7e8;--text:#0e1416;--text-2:#55616a;--accent:#0c9b6a;--accent-fg:#fff;--amber:#c98412;--red:#d63c4a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root{--bg:#101315;--surface:#151a1c;--border:#252c30;--text:#e9edee;--text-2:#9ba6ab;--accent:#3ecf8e;--accent-fg:#04150d;--amber:#e8a93f;--red:#f2707b}}
+*{box-sizing:border-box}
+body{margin:0;padding:14px 16px;background:var(--bg);color:var(--text);font-size:12.5px;line-height:1.4;user-select:none;-webkit-user-select:none;overflow:hidden}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+header strong{font-size:14px;letter-spacing:-.01em}
+.muted{color:var(--text-2)}
+.bar{display:grid;grid-template-columns:54px 1fr 38px;align-items:center;gap:8px;margin:7px 0}
+.bar div{height:7px;border-radius:4px;background:var(--surface);overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:4px;background:var(--accent);transition:width .4s}
+.bar i.warm{background:var(--amber)}.bar i.high{background:var(--red)}
+.bar b{text-align:right;font-variant-numeric:tabular-nums}
+.net{display:flex;gap:10px;margin:12px 0;padding:10px 12px;background:var(--surface);border-radius:8px}
+.net div{flex:1;display:flex;flex-direction:column}.net b{font-size:14px;font-variant-numeric:tabular-nums}
+h3{margin:12px 0 4px;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-2);font-weight:600}
+ul{list-style:none;margin:0;padding:0}li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px solid var(--border)}
+li:last-child{border-bottom:0}li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}li b{font-variant-numeric:tabular-nums}
+footer{display:flex;gap:8px;margin-top:14px}
+button{flex:1;height:30px;border:0;border-radius:7px;background:var(--accent);color:var(--accent-fg);font-weight:600;cursor:pointer}
+button.quiet{flex:0 0 64px;background:var(--surface);color:var(--text)}
+[hidden]{display:none}

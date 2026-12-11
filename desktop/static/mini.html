@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PulseOps</title>
+  <link rel="stylesheet" href="pulseops://app/mini.css">
+  <script src="pulseops://app/mini.js" defer></script>
+</head>
+<body>
+  <header><strong>PulseOps</strong><span id="m-battery" class="muted" hidden></span></header>
+  <section class="bars">
+    <div class="bar" id="m-cpu"><span>CPU</span><div><i></i></div><b>0%</b></div>
+    <div class="bar" id="m-mem"><span>Memory</span><div><i></i></div><b>0%</b></div>
+    <div class="bar" id="m-disk"><span>Disk</span><div><i></i></div><b>0%</b></div>
+  </section>
+  <section class="net"><div><span class="muted">Download</span><b id="m-down">0 KB/s</b></div><div><span class="muted">Upload</span><b id="m-up">0 KB/s</b></div></section>
+  <section><h3>Most CPU</h3><ul id="m-top-cpu"></ul></section>
+  <section><h3>Most memory</h3><ul id="m-top-mem"></ul></section>
+  <footer><button id="m-open" type="button">Open PulseOps</button><button id="m-quit" type="button" class="quiet">Quit</button></footer>
+</body>
+</html>

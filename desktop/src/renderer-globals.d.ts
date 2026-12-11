@@ -1,1 +1,1 @@
-interface Window { pulseOpsDesktop: PulseOpsDesktop }
+interface Window { pulseOpsDesktop: PulseOpsDesktop; pulseOpsMini: PulseOpsMini }
