@@ -79,6 +79,6 @@ interface OpMap {
 
 interface FoundFile { path: string; bytes: number; mtime: number }
 interface OpMap {
-  largeFiles: { args: { root: string }; result: { files: FoundFile[]; partial: boolean; scanned: number } };
+  largeFiles: { args: { root: string; minBytes?: number }; result: { files: FoundFile[]; partial: boolean; scanned: number } };
   duplicates: { args: { root: string; minBytes: number }; result: { groups: { bytes: number; files: { path: string; mtime: number }[] }[]; reclaimable: number; partial: boolean; scanned: number } };
 }

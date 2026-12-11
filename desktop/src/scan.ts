@@ -43,8 +43,9 @@ async function scanFiles(root: string, minBytes: number): Promise<ScanResult> {
   return { files, partial };
 }
 
-export async function largeFiles({ root }: OpMap["largeFiles"]["args"]): Promise<OpMap["largeFiles"]["result"]> {
-  const { files, partial } = await scanFiles(root, 10 * 1024 * 1024);
+export async function largeFiles({ root, minBytes }: OpMap["largeFiles"]["args"]): Promise<OpMap["largeFiles"]["result"]> {
+  const floor = Math.max(1024 * 1024, Math.min(Number(minBytes) || 10 * 1024 * 1024, 10 * 1024 ** 3));
+  const { files, partial } = await scanFiles(root, floor);
   return { files: files.sort((a, b) => b.bytes - a.bytes).slice(0, 60), partial, scanned: files.length };
 }
 
