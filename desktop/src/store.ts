@@ -12,7 +12,9 @@ export function openStore(file: string) {
     CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL);
   `);
-  const insertSample = db.prepare("INSERT OR REPLACE INTO samples (t, cpu, memory, disk, load) VALUES (?, ?, ?, ?, ?)");
+  const columns = (db.prepare("PRAGMA table_info(samples)").all() as unknown as { name: string }[]).map((c) => c.name);
+  if (!columns.includes("net_in")) db.exec("ALTER TABLE samples ADD COLUMN net_in REAL NOT NULL DEFAULT 0; ALTER TABLE samples ADD COLUMN net_out REAL NOT NULL DEFAULT 0;");
+  const insertSample = db.prepare("INSERT OR REPLACE INTO samples (t, cpu, memory, disk, load, net_in, net_out) VALUES (?, ?, ?, ?, ?, ?, ?)");
   const insertAudit = db.prepare("INSERT INTO audit (t, action, detail) VALUES (?, ?, ?)");
   let lastStored = 0;
 
@@ -20,15 +22,15 @@ export function openStore(file: string) {
     addSample(point: SamplePoint): void {
       if (point.t - lastStored < SAMPLE_INTERVAL_MS) return;
       lastStored = point.t;
-      insertSample.run(point.t, point.cpu, point.memory, point.disk, point.load);
+      insertSample.run(point.t, point.cpu, point.memory, point.disk, point.load, point.netIn ?? 0, point.netOut ?? 0);
     },
     history(rangeMs: number): { bucketMs: number; points: SamplePoint[] } {
       const range = Math.min(Math.max(rangeMs, 60_000), RETENTION_MS);
       const bucketMs = Math.max(SAMPLE_INTERVAL_MS, Math.ceil(range / 240 / SAMPLE_INTERVAL_MS) * SAMPLE_INTERVAL_MS);
       const rows = db.prepare(
-        "SELECT (t / ?1) * ?1 AS t, AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(disk) AS disk, AVG(load) AS load FROM samples WHERE t >= ?2 GROUP BY 1 ORDER BY 1"
+        "SELECT (t / ?1) * ?1 AS t, AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(disk) AS disk, AVG(load) AS load, AVG(net_in) AS netIn, AVG(net_out) AS netOut FROM samples WHERE t >= ?2 GROUP BY 1 ORDER BY 1"
       ).all(bucketMs, Date.now() - range) as unknown as SamplePoint[];
-      return { bucketMs, points: rows.map((r) => ({ t: Number(r.t), cpu: Math.round(r.cpu * 10) / 10, memory: Math.round(r.memory * 10) / 10, disk: Math.round(r.disk * 10) / 10, load: Math.round(r.load * 100) / 100 })) };
+      return { bucketMs, points: rows.map((r) => ({ t: Number(r.t), cpu: Math.round(r.cpu * 10) / 10, memory: Math.round(r.memory * 10) / 10, disk: Math.round(r.disk * 10) / 10, load: Math.round(r.load * 100) / 100, netIn: Math.round(Number(r.netIn ?? 0)), netOut: Math.round(Number(r.netOut ?? 0)) })) };
     },
     audit(action: string, detail: string): void {
       insertAudit.run(Date.now(), action.slice(0, 60), detail.slice(0, 500));

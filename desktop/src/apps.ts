@@ -107,12 +107,18 @@ export async function netUsage(): Promise<OpMap["netUsage"]["result"]> {
   const out = await run("nettop", ["-P", "-d", "-L", "2", "-s", "1", "-x", "-J", "bytes_in,bytes_out"], 20000);
   const blocks = out.split(/^,bytes_in,bytes_out,\s*$/m);
   const last = blocks.at(-1) ?? "";
-  const rows: NetUsageRow[] = [];
+  const merged = new Map<string, NetUsageRow>();
   for (const line of last.split("\n")) {
     const match = /^(.+)\.(\d+),(\d+),(\d+),/.exec(line.trim());
-    if (match) rows.push({ name: match[1] ?? "", pid: Number(match[2]), inBytes: Number(match[3]), outBytes: Number(match[4]) });
+    if (!match) continue;
+    const name = (match[1] ?? "").replace(/ Helper.*$/i, "").replace(/ H$/, "").trim() || (match[1] ?? "");
+    const row = merged.get(name) ?? { name, pid: Number(match[2]), inBytes: 0, outBytes: 0 };
+    row.inBytes += Number(match[3]);
+    row.outBytes += Number(match[4]);
+    merged.set(name, row);
   }
-  return { supported: true, note: "Traffic during the last second, per app.", rows: rows.sort((a, b) => b.inBytes + b.outBytes - (a.inBytes + a.outBytes)) };
+  const rows = [...merged.values()];
+  return { supported: true, note: "Internet traffic during the last second, grouped by app.", rows: rows.sort((a, b) => b.inBytes + b.outBytes - (a.inBytes + a.outBytes)) };
 }
 
 export async function services(): Promise<OpMap["services"]["result"]> {
@@ -124,7 +130,7 @@ export async function services(): Promise<OpMap["services"]["result"]> {
       if (!label.length) continue;
       rows.push({ name: label.join(" "), state: pid && pid !== "-" ? "running" : "idle", detail: pid && pid !== "-" ? `PID ${pid}` : `last exit ${status ?? "?"}` });
     }
-    return { kind: "launchd jobs", supported: true, rows };
+    return { kind: "background jobs", supported: true, rows };
   }
   if (win) {
     const script = "Get-Service | Select-Object Name,DisplayName,Status,StartType | ConvertTo-Json -Compress";

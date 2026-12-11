@@ -228,18 +228,18 @@ function procsRender(): void {
   };
   const rows = procs.rows.filter((p) => !needle || p.name.toLowerCase().includes(needle) || String(p.pid) === needle || p.user.toLowerCase().includes(needle)).sort(compare).slice(0, 400);
   const existing = document.querySelector<HTMLInputElement>("#proc-filter");
-  const filterInput = existing ?? h("input", { id: "proc-filter", class: "grow", type: "search", placeholder: "Filter by name, user or PID", maxLength: 80, oninput: (e: Event) => { procs.filter = (e.target as HTMLInputElement).value; procsRender(); } });
+  const filterInput = existing ?? h("input", { id: "proc-filter", class: "grow", type: "search", placeholder: "Filter by name or user", maxLength: 80, oninput: (e: Event) => { procs.filter = (e.target as HTMLInputElement).value; procsRender(); } });
   const focused = document.activeElement === filterInput;
   const stop = (p: ProcessRow, force: boolean) => () => {
-    call("killProcess", { pid: p.pid, name: p.name, force }).then((r) => { if (!r.cancelled) { toast(`${force ? "Force quit" : "Asked"} ${p.name}${force ? "" : " to quit"}.`); setTimeout(() => void procsLoad(), 700); } }).catch(() => { /* toast shown */ });
+    call("killProcess", { pid: p.pid, name: p.name, force }).then((r) => { if (!r.cancelled) { toast(`${force ? "Force closed" : "Asked"} ${p.name}${force ? "" : " to close"}.`); setTimeout(() => void procsLoad(), 700); } }).catch(() => { /* toast shown */ });
   };
   const columns: Column<ProcessRow>[] = [
-    { key: "name", label: "Process", sort: true }, { key: "pid", label: "PID", num: true, sort: true }, { key: "user", label: "User", sort: true },
-    { key: "cpu", label: "CPU %", num: true, sort: true, render: (p) => p.cpu.toFixed(1) },
+    { key: "name", label: "Program", sort: true }, { key: "pid", label: "PID", num: true, sort: true }, { key: "user", label: "User", sort: true },
+    { key: "cpu", label: "CPU", num: true, sort: true, render: (p) => p.cpu.toFixed(1) },
     { key: "memKb", label: "Memory", num: true, sort: true, render: (p) => bytes(p.memKb * 1024) },
-    { key: "act", label: "", render: (p) => h("span", {}, h("button", { class: "ghost small", onclick: stop(p, false) }, "Quit"), " ", h("button", { class: "ghost small danger", onclick: stop(p, true) }, "Force")) }
+    { key: "act", label: "", render: (p) => h("span", {}, h("button", { class: "ghost small", onclick: stop(p, false) }, "Close"), " ", h("button", { class: "ghost small danger", onclick: stop(p, true) }, "Force close")) }
   ];
-  root.replaceChildren(panel("Processes", `${procs.rows.length} running · refreshes every 3 seconds`,
+  root.replaceChildren(panel("Running programs", `${procs.rows.length} running. Updates every 3 seconds.`,
     h("div", { class: "toolbar" }, filterInput),
     table(columns, rows, { sortKey: procs.sortKey, sortDir: procs.sortDir, onSort: (k) => { const next = k as ProcKey; procs.sortDir = procs.sortKey === next ? -procs.sortDir : -1; procs.sortKey = next; procsRender(); } })));
   if (focused) filterInput.focus();
@@ -259,13 +259,13 @@ async function networkLoad(): Promise<void> {
         else out.textContent = (await call("lookup", { host: host.value })).addresses.join("\n");
       } catch { out.textContent = "Failed."; }
     };
-    const conn = (withRemote: boolean): Column<Connection>[] => [{ key: "process", label: "Process", render: (c) => c.process || "—" }, { key: "pid", label: "PID", num: true }, { key: "local", label: "Local address" }, ...(withRemote ? [{ key: "remote", label: "Remote address" }] : [])];
+    const conn = (withRemote: boolean): Column<Connection>[] => [{ key: "process", label: "Process", render: (c) => c.process || "—" }, { key: "pid", label: "ID", num: true }, { key: "local", label: "This computer" }, ...(withRemote ? [{ key: "remote", label: "Connected to" }] : [])];
     root.replaceChildren(
-      panel("Network tools", "Check reachability and name resolution", h("div", { class: "toolbar" }, host, h("button", { class: "ghost small", onclick: () => void tool("ping") }, "Ping"), h("button", { class: "ghost small", onclick: () => void tool("lookup") }, "DNS lookup")), out),
-      panel("Traffic by app", usage.note, usage.supported ? table<NetUsageRow>([{ key: "name", label: "App" }, { key: "pid", label: "PID", num: true }, { key: "inBytes", label: "Received", num: true, render: (u) => bytes(u.inBytes) + "/s" }, { key: "outBytes", label: "Sent", num: true, render: (u) => bytes(u.outBytes) + "/s" }], usage.rows.filter((u) => u.inBytes + u.outBytes > 0).slice(0, 25), { empty: "No traffic in the last second." }) : null),
-      panel("Interfaces", `${ifaces.length} addresses`, filterableTable<NetInterface>([{ key: "name", label: "Interface" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "MAC" }, { key: "internal", label: "Loopback", render: (r) => (r.internal ? "yes" : "") }], ifaces, "Filter interfaces")),
-      panel("Listening ports", "Programs accepting connections on this computer", filterableTable(conn(false), listening, "Filter by app, PID or port", { empty: "No listening ports found." })),
-      panel("Active connections", `${established.length} established`, filterableTable(conn(true), established, "Filter by app, PID or address", { empty: "No active connections." })),
+      panel("Test a connection", "Check that a website or server can be reached", h("div", { class: "toolbar" }, host, h("button", { class: "ghost small", onclick: () => void tool("ping") }, "Ping"), h("button", { class: "ghost small", onclick: () => void tool("lookup") }, "Find address")), out),
+      panel("Internet use by app", usage.note, usage.supported ? table<NetUsageRow>([{ key: "name", label: "App" }, { key: "pid", label: "ID", num: true }, { key: "inBytes", label: "Received", num: true, render: (u) => bytes(u.inBytes) + "/s" }, { key: "outBytes", label: "Sent", num: true, render: (u) => bytes(u.outBytes) + "/s" }], usage.rows.filter((u) => u.inBytes + u.outBytes > 0).slice(0, 25), { empty: "No traffic in the last second." }) : null),
+      panel("Network adapters", `${ifaces.length} addresses`, filterableTable<NetInterface>([{ key: "name", label: "Adapter" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "Hardware ID" }, { key: "internal", label: "Internal only", render: (r) => (r.internal ? "yes" : "") }], ifaces, "Filter adapters")),
+      panel("Apps accepting connections", "Programs waiting for other computers or apps to connect", filterableTable(conn(false), listening, "Filter by app or port", { empty: "No listening ports found." })),
+      panel("Connected right now", `${established.length} open connections`, filterableTable(conn(true), established, "Filter by app or address", { empty: "No active connections." })),
       h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void networkLoad() }, icon("refresh"), "Refresh")));
   } catch { /* toast shown */ }
 }
@@ -279,10 +279,10 @@ async function startupLoad(): Promise<void> {
       call("removeStartup", { id: i.id }).then((r) => { if (r.removed) { toast(`${i.name} removed from startup.`); void startupLoad(); } }).catch(() => { /* toast shown */ });
     };
     const svc = await call("services", {}).catch(() => ({ kind: "services", supported: false, rows: [] as ServiceRow[] }));
-    root.replaceChildren(panel("Startup items", "Programs that run when you sign in. Removing one is reversible on macOS and Linux (Trash).",
-      filterableTable<StartupItem>([{ key: "name", label: "Name" }, { key: "kind", label: "Type" }, { key: "scope", label: "Scope" },
-        { key: "act", label: "", render: (i) => (i.removable ? h("button", { class: "ghost small danger", onclick: remove(i) }, "Remove") : h("span", { class: "muted" }, "needs admin")) }], items, "Filter startup items", { empty: "No startup items found." })),
-      panel(`Services (${svc.kind})`, svc.supported ? `${svc.rows.length} listed, read only` : "Not available on this system.",
+    root.replaceChildren(panel("Opens at sign-in", "Programs that start by themselves. Removing one can be undone from the Trash on Mac and Linux.",
+      filterableTable<StartupItem>([{ key: "name", label: "Name" }, { key: "kind", label: "Type" }, { key: "scope", label: "For" },
+        { key: "act", label: "", render: (i) => (i.removable ? h("button", { class: "ghost small danger", onclick: remove(i) }, "Remove") : h("span", { class: "muted" }, "Needs admin")) }], items, "Filter startup items", { empty: "No startup items found." })),
+      panel("Background services", svc.supported ? `${svc.rows.length} listed (${svc.kind}). View only.` : "Not available on this system.",
         svc.supported ? filterableTable<ServiceRow>([{ key: "name", label: "Name" }, { key: "state", label: "State" }, { key: "detail", label: "Details" }], svc.rows.slice().sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || a.name.localeCompare(b.name)), "Filter services, e.g. running") : null));
   } catch { /* toast shown */ }
 }
@@ -349,9 +349,9 @@ function finderSections(): HTMLElement[] {
   const sizeSelect = h("select", { onchange: (e: Event) => { storage.minBytes = Number((e.target as HTMLSelectElement).value); } },
     ...[["Larger than 1 MB", 1048576], ["Larger than 10 MB", 10485760], ["Larger than 100 MB", 104857600]].map(([label, value]) => h("option", { value: String(value), selected: value === storage.minBytes }, String(label))));
   const finder = storage.finder;
-  const out: HTMLElement[] = [panel("Find large files and duplicates", "Scans the chosen folder (up to about 25 seconds). Duplicates are matched by content, not by name.",
+  const out: HTMLElement[] = [panel("Find big and duplicate files", "Scans one folder for up to about 25 seconds. Duplicates are matched by what is inside, not by name.",
     h("div", { class: "toolbar" }, rootSelect, sizeSelect,
-      h("button", { class: "ghost small", disabled: Boolean(finder?.busy), onclick: () => void runFinder("large") }, "Find large files"),
+      h("button", { class: "ghost small", disabled: Boolean(finder?.busy), onclick: () => void runFinder("large") }, "Find big files"),
       h("button", { class: "ghost small", disabled: Boolean(finder?.busy), onclick: () => void runFinder("dups") }, "Find duplicates")),
     finder?.busy ? h("p", { class: "muted" }, "Scanning…") : null)];
   if (!finder || finder.busy) return out;
@@ -366,7 +366,7 @@ function finderSections(): HTMLElement[] {
   const trashButton = (): HTMLElement => h("button", { class: "ghost small danger", disabled: !finder.picked.size, onclick: trashPicked }, finder.picked.size ? `Move ${finder.picked.size} to ${trashName()}` : `Move selected to ${trashName()}`);
   const check = (p: string) => h("input", { type: "checkbox", checked: finder.picked.has(p), "aria-label": "Select", onchange: (e: Event) => { (e.target as HTMLInputElement).checked ? finder.picked.add(p) : finder.picked.delete(p); storageRender(); } });
   if (finder.kind === "large" && finder.large) {
-    out.push(panel("Largest files", `${finder.large.scanned} files over ${bytes(storage.minBytes)} found${finder.large.partial ? " (scan stopped early)" : ""}`,
+    out.push(panel("Biggest files", `${finder.large.scanned} files over ${bytes(storage.minBytes)} found${finder.large.partial ? " (scan stopped early)" : ""}`,
       table<FoundFile>([{ key: "sel", label: "", render: (f) => check(f.path) }, { key: "path", label: "File" }, { key: "bytes", label: "Size", num: true, render: (f) => bytes(f.bytes) }, { key: "mtime", label: "Modified", render: (f) => new Date(f.mtime).toLocaleDateString() }], finder.large.files, { isSelected: (f) => finder.picked.has(f.path), empty: "No large files found." }),
       h("div", { class: "toolbar" }, trashButton())));
   }
@@ -419,11 +419,11 @@ function storageRender(): void {
   const max = Math.max(1, ...(storage.data?.rows.map((r) => r.bytes) ?? [1]));
   const sep = files.host.sep;
   const child = (dir: string, name: string): string => (dir.endsWith(sep) ? dir + name : dir + sep + name);
-  const cards = h("div", { class: "cards" }, ...targets.map((t) => h("div", { class: "card-mini" }, h("span", { class: "muted" }, t.label), h("strong", {}, t.missing ? "—" : (t.partial ? "≥ " : "") + bytes(t.bytes)), h("button", { class: "ghost small", disabled: Boolean(t.missing), onclick: () => void analyze(t.path) }, "Inspect"))));
+  const cards = h("div", { class: "cards" }, ...targets.map((t) => h("div", { class: "card-mini" }, h("span", { class: "muted" }, t.label), h("strong", {}, t.missing ? "—" : (t.partial ? "≥ " : "") + bytes(t.bytes)), h("button", { class: "ghost small", disabled: Boolean(t.missing), onclick: () => void analyze(t.path) }, "Open"))));
   const chosen = storage.data ? storage.data.rows.filter((r) => storage.selected.has(r.name)) : [];
   const total = chosen.reduce((sum, r) => sum + r.bytes, 0);
-  const sections: HTMLElement[] = [panel("Storage cleanup", `Find what is using space. Nothing is removed until you confirm, and removed items go to the ${trashName()}.`, cards,
-    h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => { storage.targets = null; storage.data = null; storage.dir = null; void storageLoad(); } }, icon("refresh"), "Re-measure"), h("button", { class: "ghost small", onclick: () => void analyze(files.host.dirs.home) }, "Inspect home folder")))];
+  const sections: HTMLElement[] = [panel("What is filling your disk", `Nothing is removed until you confirm, and removed items go to the ${trashName()}.`, cards,
+    h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => { storage.targets = null; storage.data = null; storage.dir = null; void storageLoad(); } }, icon("refresh"), "Re-measure"), h("button", { class: "ghost small", onclick: () => void analyze(files.host.dirs.home) }, "Open home folder")))];
   sections.push(...finderSections());
   const dir = storage.dir;
   if (dir) {
@@ -455,8 +455,8 @@ async function automationLoad(): Promise<void> {
     const metric = h("select", {}, h("option", { value: "cpu" }, "CPU"), h("option", { value: "memory" }, "Memory"), h("option", { value: "disk" }, "Disk"));
     const threshold = h("input", { type: "number", min: 1, max: 100, value: "90" });
     const seconds = h("input", { type: "number", min: 10, max: 86400, value: "300" });
-    const action = h("select", {}, h("option", { value: "notify" }, "Send a notification"), h("option", { value: "quit-process" }, "Quit an app"));
-    const proc = h("input", { placeholder: "Exact app name, e.g. Google Chrome", maxLength: 80 });
+    const action = h("select", {}, h("option", { value: "notify" }, "Notify me"), h("option", { value: "quit-process" }, "Close an app"));
+    const proc = h("input", { placeholder: "Exact name, e.g. Google Chrome", maxLength: 80 });
     const sync = (): void => { proc.disabled = action.value !== "quit-process"; };
     action.addEventListener("change", sync);
     sync();
@@ -469,16 +469,16 @@ async function automationLoad(): Promise<void> {
     };
     const remove = (rule: AutomationRule) => () => { call("deleteRule", { id: rule.id }).then(() => automationLoad()).catch(() => { /* toast shown */ }); };
     root.replaceChildren(
-      panel("Automation rules", "Do something when a metric stays above its limit. Each rule waits 10 minutes before it can fire again.",
-        h("div", { class: "rule-form" }, field("Name", name), field("Metric", metric), field("Above %", threshold), field("For (seconds)", seconds), field("Action", action), field("App to quit", proc), h("button", { class: "primary", onclick: add }, "Add rule")),
+      panel("Rules", "Do something when CPU, memory or disk stays high. A rule waits 10 minutes before it can act again.",
+        h("div", { class: "rule-form" }, field("Name", name), field("Watch", metric), field("Goes above (%)", threshold), field("For (seconds)", seconds), field("Then", action), field("App to close", proc), h("button", { class: "primary", onclick: add }, "Add rule")),
         table<AutomationRule>([
           { key: "name", label: "Rule" },
-          { key: "cond", label: "When", render: (r) => `${r.metric.toUpperCase()} above ${r.threshold}% for ${r.forSeconds}s` },
-          { key: "act", label: "Then", render: (r) => (r.action === "notify" ? "Notify" : `Quit ${r.processName}`) },
+          { key: "cond", label: "When", render: (r) => `${r.metric === "cpu" ? "CPU" : r.metric === "memory" ? "Memory" : "Disk"} is above ${r.threshold}% for ${r.forSeconds}s` },
+          { key: "act", label: "Then", render: (r) => (r.action === "notify" ? "Notify me" : `Close ${r.processName}`) },
           { key: "on", label: "Status", render: (r) => (r.enabled ? "On" : "Off") },
           { key: "ctl", label: "", render: (r) => h("span", {}, h("button", { class: "ghost small", onclick: toggle(r) }, r.enabled ? "Turn off" : "Turn on"), " ", h("button", { class: "ghost small danger", onclick: remove(r) }, "Delete")) }
         ], rules, { empty: "No rules yet." })),
-      panel("Activity log", "Every change PulseOps made on your behalf, newest first", filterableTable<AuditEntry>([
+      panel("History of changes", "Everything PulseOps did for you, newest first", filterableTable<AuditEntry>([
         { key: "t", label: "When", render: (e) => new Date(e.t).toLocaleString() }, { key: "action", label: "Action" }, { key: "detail", label: "Details" }
       ], log, "Filter activity", { empty: "Nothing yet." })));
   } catch { /* toast shown */ }
@@ -539,7 +539,7 @@ function appsRender(): void {
 /* ---------- Health ---------- */
 async function healthLoad(): Promise<void> {
   const root = $("#tab-health");
-  if (!root.hasChildNodes()) root.replaceChildren(panel("Health and security", "Checking…"));
+  if (!root.hasChildNodes()) root.replaceChildren(panel("Security checks", "Checking…"));
   try {
     const report = await call("health", {});
     const updates = h("p", { class: "muted" }, "");
@@ -548,13 +548,13 @@ async function healthLoad(): Promise<void> {
       call("checkUpdates", {}).then((r) => { updates.textContent = r.updates.length ? `${r.updates.length} update${r.updates.length === 1 ? "" : "s"} available: ${r.updates.join(", ")}` : r.note; }).catch(() => { updates.textContent = "Could not check for updates."; });
     };
     const cards = h("div", { class: "cards" }, ...report.checks.map((c) => h("div", { class: `card-mini health ${c.status}` },
-      h("span", { class: "muted" }, c.label), h("strong", {}, c.status === "ok" ? "OK" : c.status === "warn" ? "Needs attention" : "Unknown"), h("span", { class: "muted" }, c.detail),
+      h("span", { class: "muted" }, c.label), h("strong", {}, c.status === "ok" ? "Good" : c.status === "warn" ? "Needs attention" : "Could not check"), h("span", { class: "muted" }, c.detail),
       c.canOpenSettings ? h("button", { class: "ghost small", onclick: () => void call("openSecuritySettings", { id: c.id }).catch(() => { /* toast shown */ }) }, "Open settings") : null)));
     const warnings = report.checks.filter((c) => c.status === "warn").length;
     root.replaceChildren(
-      panel("Health and security", warnings ? `${warnings} item${warnings === 1 ? " needs" : "s need"} attention.` : "Nothing needs attention.", cards,
-        h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void healthLoad() }, icon("refresh"), "Re-check"), h("button", { class: "ghost small", onclick: checkUpdates }, "Check for system updates")), updates),
-      panel("What this tab cannot do", null, h("p", { class: "muted" }, "PulseOps reads what the operating system shows to a normal user and opens the right settings page for changes. Temperatures, fan speeds, firewall changes and full disk diagnostics need administrator access, which PulseOps does not request or install.")));
+      panel("Security checks", warnings ? `${warnings} item${warnings === 1 ? " needs" : "s need"} attention.` : "Nothing needs attention.", cards,
+        h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void healthLoad() }, icon("refresh"), "Re-check"), h("button", { class: "ghost small", onclick: checkUpdates }, "Check for updates")), updates),
+      panel("What this page cannot check", null, h("p", { class: "muted" }, "PulseOps only reads what your computer shows to a normal user, and opens the right settings page when something needs changing. Temperatures, fan speeds and deep disk tests need administrator access, which PulseOps never asks for.")));
   } catch { /* toast shown */ }
 }
 
@@ -571,9 +571,9 @@ const loaders: Record<Tab, () => Promise<void>> = {
 };
 
 const pageInfo: Record<string, [string, string, string]> = {
-  overview: ["Overview", "Live health of this computer", "layout"], processes: ["Processes", "Everything running right now", "cpu"], network: ["Network", "Connections, ports, traffic and tools", "globe"],
-  files: ["Files", "Browse, search and organize", "folder"], apps: ["Apps", "Installed apps and clean removal", "grid"], startup: ["Startup", "What runs when you sign in, and background services", "power"],
-  storage: ["Storage", "Find what is using space", "disk"], automation: ["Automation", "Rules and the activity log", "zap"], health: ["Health", "Security and hardware checks", "shield"]
+  overview: ["Overview", "Live health of this computer", "layout"], processes: ["Activity", "Everything running right now", "cpu"], network: ["Network", "Who is connected, and how much they use", "globe"],
+  files: ["Files", "Browse, search and tidy up", "folder"], apps: ["Apps", "Installed apps and clean removal", "grid"], startup: ["Startup", "What opens when you sign in, and background services", "power"],
+  storage: ["Storage", "See what is filling your disk", "disk"], automation: ["Rules", "Let PulseOps act for you, and see what it did", "zap"], health: ["Security", "Is this computer safe and healthy?", "shield"]
 };
 let currentTab = "overview";
 

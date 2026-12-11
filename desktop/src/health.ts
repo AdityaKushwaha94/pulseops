@@ -46,7 +46,7 @@ async function sharedChecks(): Promise<HealthCheck[]> {
   const days = os.uptime() / 86400;
   const used = await diskUsed().catch(() => -1);
   return [
-    check("uptime", "Time since restart", days > 30 ? "warn" : "ok", `${days.toFixed(1)} days${days > 30 ? ". A restart applies pending updates." : ""}`),
+    check("uptime", "Time since restart", days > 30 ? "warn" : "ok", `${days.toFixed(1)} days${days > 30 ? ". Restarting applies waiting updates." : ""}`),
     used < 0 ? check("diskspace", "Free disk space", "unknown", "Could not be read.") : check("diskspace", "Free disk space", used > 90 ? "warn" : "ok", `${used.toFixed(0)}% used${used > 90 ? ". Low space slows the system." : ""}`)
   ];
 }
@@ -57,19 +57,19 @@ async function macChecks(): Promise<HealthCheck[]> {
       const out = await run("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"]);
       return /enabled/i.test(out) && !/disabled/i.test(out) ? ["ok", "On"] : ["warn", "Off. Incoming connections are not filtered."];
     }),
-    attempt("encryption", "Disk encryption (FileVault)", true, async () => {
+    attempt("encryption", "Disk encryption", true, async () => {
       const out = await run("fdesetup", ["status"]);
       return /is On/i.test(out) ? ["ok", "On"] : ["warn", "Off. Anyone with the disk can read your files."];
     }),
-    attempt("gatekeeper", "Gatekeeper (app signature checks)", false, async () => {
+    attempt("gatekeeper", "App safety checks", false, async () => {
       const out = await run("spctl", ["--status"]);
       return /enabled/i.test(out) ? ["ok", "On"] : ["warn", "Off. Unsigned apps can run without a prompt."];
     }),
-    attempt("sip", "System Integrity Protection", false, async () => {
+    attempt("sip", "System protection", false, async () => {
       const out = await run("csrutil", ["status"]);
       return /enabled/i.test(out) ? ["ok", "On"] : ["warn", "Off. System files are not protected."];
     }),
-    attempt("smart", "Disk health (SMART)", false, async () => {
+    attempt("smart", "Disk health", false, async () => {
       const out = await run("diskutil", ["info", "/"]);
       const match = /SMART Status:\s*(.+)/.exec(out);
       const value = match?.[1]?.trim() ?? "";
@@ -91,9 +91,9 @@ async function macChecks(): Promise<HealthCheck[]> {
       const status: Status = /service|replace|poor/i.test(health) ? "warn" : "ok";
       return [status, `${match[1]}%, ${match[2]?.trim() ?? ""}${health ? ` (${health})` : ""}`];
     }),
-    attempt("thermal", "Thermal pressure", false, async () => {
+    attempt("thermal", "Heat", false, async () => {
       const out = await run("pmset", ["-g", "therm"]);
-      return /No thermal warning level has been recorded/i.test(out) ? ["ok", "No throttling recorded"] : ["warn", out.split("\n").find((l) => /warning|limit/i.test(l))?.trim() ?? "The system has reported thermal limits."];
+      return /No thermal warning level has been recorded/i.test(out) ? ["ok", "Running cool, no slowdowns"] : ["warn", out.split("\n").find((l) => /warning|limit/i.test(l))?.trim() ?? "The system has reported thermal limits."];
     })
   ]);
 }
@@ -101,16 +101,16 @@ async function macChecks(): Promise<HealthCheck[]> {
 async function winChecks(): Promise<HealthCheck[]> {
   const ps = (script: string): Promise<string> => run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], 25000);
   return Promise.all([
-    attempt("firewall", "Windows Firewall", true, async () => {
+    attempt("firewall", "Firewall", true, async () => {
       const out = await run("netsh", ["advfirewall", "show", "allprofiles", "state"]);
       const states = [...out.matchAll(/State\s+(\w+)/gi)].map((m) => (m[1] ?? "").toUpperCase());
       return states.length && states.every((s) => s === "ON") ? ["ok", "On for all profiles"] : ["warn", "Off for at least one profile."];
     }),
-    attempt("defender", "Microsoft Defender real-time protection", true, async () => {
+    attempt("defender", "Virus protection", true, async () => {
       const out = (await ps("(Get-MpComputerStatus).RealTimeProtectionEnabled")).trim();
       return out === "True" ? ["ok", "On"] : out === "False" ? ["warn", "Off"] : ["unknown", "Another antivirus may be managing protection."];
     }),
-    attempt("encryption", "Drive encryption", true, async () => {
+    attempt("encryption", "Disk encryption", true, async () => {
       const out = await ps("(Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus");
       return /On|1/.test(out.trim()) ? ["ok", "BitLocker is on"] : ["warn", "BitLocker is off for the system drive."];
     }),
@@ -133,7 +133,7 @@ async function linuxChecks(): Promise<HealthCheck[]> {
     out.push(check("battery", "Battery", "ok", `${capacity}%, ${status.toLowerCase()}`));
   } catch { out.push(check("battery", "Battery", "unknown", "No battery found.")); }
   out.push(check("firewall", "Firewall", "unknown", "Reading it needs administrator access."));
-  out.push(check("smart", "Disk health (SMART)", "unknown", "Reading it needs administrator access."));
+  out.push(check("smart", "Disk health", "unknown", "Reading it needs administrator access."));
   return out;
 }
 

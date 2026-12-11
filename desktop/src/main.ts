@@ -453,8 +453,8 @@ const guardedOps: Record<string, Handler> = {
   async killProcess({ pid, force, name }: OpMap["killProcess"]["args"]) {
     if (!Number.isInteger(pid)) throw new Error("Invalid process id.");
     const label = String(name ?? "").slice(0, 80);
-    if (!await askConfirm(`${force ? "Force quit" : "Quit"} ${label || "process"} (PID ${pid})?`, force ? "Unsaved work in this process will be lost." : "The process is asked to close. Unsaved work may be lost.", force ? "Force quit" : "Quit")) return { cancelled: true };
-    audit(force ? "process.force-quit" : "process.quit", `${label} (PID ${pid})`);
+    if (!await askConfirm(`${force ? "Force close" : "Close"} ${label || "this program"}?`, force ? "Unsaved work in it will be lost." : "It is asked to close. Unsaved work may be lost.", force ? "Force close" : "Close")) return { cancelled: true };
+    audit(force ? "process.force-close" : "process.close", `${label} (PID ${pid})`);
     return ops.killProcess({ pid, force: Boolean(force) });
   },
   async openItem({ path: value }: OpMap["openItem"]["args"]) {
