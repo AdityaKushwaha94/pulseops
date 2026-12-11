@@ -75,6 +75,26 @@ The Summary panel has an "Ask" box that answers questions about the last 24 hour
 
 "Export report" saves a PDF (summary, highlights, CPU and memory chart, per-day table, data usage, top apps, health warnings) to a location you choose in the save dialog. The PDF is rendered in a hidden, sandboxed window with scripts disabled.
 
+### Settings
+
+Notifications on or off, quiet hours (also across midnight), how long history is kept (1 to 30 days), open at login, a weekly PDF report saved to Documents/PulseOps Reports, and export or import of alert limits, rules and preferences. Import asks for confirmation and validates every rule. Every notification goes through one gate that honours these settings.
+
+### Battery
+
+Charge, state, time left, health (current against design capacity), cycles and temperature, a 24 hour charge chart, and average energy impact per app while on battery. The page is hidden on computers without a battery. Per-app energy is macOS only (from `top -o power`, sampled every 5 minutes while unplugged). Windows and Linux show charge and state.
+
+### Security review
+
+Under Security: listening TCP ports grouped by program and marked as reachable from other devices or only from this computer, and (macOS) background items whose program is missing, runs from a temporary or download folder, or has a broken or absent signature. It only reads. Without administrator access only your own programs' ports are visible.
+
+### Menu-bar mini dashboard
+
+Clicking the tray icon opens a small popup with CPU, memory, disk, network speed, battery and the top apps. Right click opens the menu. The popup is its own sandboxed page whose only abilities are receiving data and asking to open the app or quit.
+
+### Disk speed and time until full
+
+Storage shows an estimate of when the disk fills, from a straight-line fit of recorded disk usage (needs a day of history, shows its confidence), and an optional write speed test that writes up to 1 GB to the temporary folder, times it, and deletes it. The result is approximate: one sequential write of incompressible data, within about 25 percent of `dd` on the test machine.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

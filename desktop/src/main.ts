@@ -8,6 +8,8 @@ import { checkForUpdates } from "./updater";
 import { buildFacts, chatWithModel, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
 import { ASK_SYSTEM, answerWithoutModel, buildDigest, buildReportHtml, digestText } from "./report";
 import { securityReview } from "./review";
+import { forecastDisk } from "./forecast";
+import { diskSpeedTest } from "./diskspeed";
 import { batteryInfo, energyByApp } from "./battery";
 import { defaultPrefs, inQuietHours, sanitizePrefs } from "./prefs";
 import { diagnose } from "./diagnose";
@@ -574,6 +576,10 @@ const readOnlyOps: Record<string, Handler> = {
   history: ({ rangeMs }: OpMap["history"]["args"]) => { if (!store) throw new Error("History is unavailable."); return store.history(Number(rangeMs)); },
   listRules: () => store?.rules() ?? [],
   getPrefs: () => prefs,
+  diskForecast: () => {
+    if (!store) throw new Error("History is unavailable.");
+    return forecastDisk(store.buckets(30 * 24 * 3600_000, 3600_000).map((b) => ({ t: b.t, disk: b.disk })));
+  },
   securityReview: () => securityReview(),
   battery: async ({ hours }: OpMap["battery"]["args"]): Promise<OpMap["battery"]["result"]> => {
     const span = Math.min(Math.max(Number(hours) || 24, 1), 24 * 30);
@@ -743,6 +749,11 @@ const guardedOps: Record<string, Handler> = {
     if (!await askConfirm("Run an internet speed test?", "PulseOps will download and upload for about 9 seconds each (roughly 50 to 100 MB on a fast connection, less on a slow one) with Cloudflare's public speed server (speed.cloudflare.com). Nothing about you or this computer is sent. Skip it on a metered connection.", "Run test")) return { cancelled: true };
     audit("speedtest", "Cloudflare");
     return runSpeedTest();
+  },
+  async diskSpeed() {
+    if (!await askConfirm("Test disk speed?", "PulseOps will write a temporary file of up to 256 MB to your temporary folder, time it, and delete it. It takes a few seconds and does not touch your files.", "Run test")) return { cancelled: true };
+    audit("diskspeed", "temporary 256 MB write test");
+    return diskSpeedTest();
   },
   async openAppSettings() {
     await shell.openExternal(process.platform === "win32" ? "ms-settings:appsfeatures" : "x-apple.systempreferences:com.apple.preference.general");
