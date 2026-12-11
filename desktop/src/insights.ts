@@ -12,9 +12,9 @@ export interface InsightInput {
   checks: HealthCheck[];
 }
 
-interface Group { name: string; cpu: number; memKb: number; count: number }
+export interface Group { name: string; cpu: number; memKb: number; count: number }
 
-function groupProcesses(rows: ProcessRow[]): Group[] {
+export function groupProcesses(rows: ProcessRow[]): Group[] {
   const map = new Map<string, Group>();
   for (const row of rows) {
     const base = row.name.replace(/\s*\((?:Renderer|GPU|Plugin|Helper)[^)]*\)\s*$/i, "").replace(/ Helper.*$/i, "").trim() || row.name;

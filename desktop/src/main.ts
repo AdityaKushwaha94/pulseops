@@ -5,7 +5,10 @@ import * as apps from "./apps";
 import * as scan from "./scan";
 import * as health from "./health";
 import { checkForUpdates } from "./updater";
-import { buildFacts, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
+import { buildFacts, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
+import { diagnose } from "./diagnose";
+import { createLeakWatcher } from "./leaks";
+import { execFile } from "node:child_process";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -39,6 +42,8 @@ let sampler: ReturnType<typeof createSampler> | undefined;
 let store: Store | undefined;
 let tray: ReturnType<typeof createTray> | undefined;
 let pruneTimer: NodeJS.Timeout | undefined;
+let leakTimer: NodeJS.Timeout | undefined;
+let leaks: ReturnType<typeof createLeakWatcher> | undefined;
 let connectionMessage = "";
 
 function parseServerUrl(value: unknown): string {
@@ -214,6 +219,16 @@ function createLocalWindow(): BrowserWindow {
   return window;
 }
 
+function swapUsed(): Promise<number> {
+  if (process.platform !== "darwin") return Promise.resolve(0);
+  return new Promise((resolve) => {
+    execFile("sysctl", ["-n", "vm.swapusage"], { timeout: 3000, encoding: "utf8" }, (error, stdout) => {
+      const used = /used = ([\d.]+)M/.exec(stdout)?.[1];
+      resolve(error || !used ? 0 : Number(used) / 1024);
+    });
+  });
+}
+
 function audit(action: string, detail: string): void {
   try { store?.audit(action, detail); } catch { /* history is best effort */ }
 }
@@ -244,6 +259,8 @@ function stopLocalMode(): void {
   sampler?.stop();
   sampler = undefined;
   clearInterval(pruneTimer);
+  clearInterval(leakTimer);
+  leaks = undefined;
   tray?.destroy();
   tray = undefined;
   store?.close();
@@ -262,6 +279,16 @@ async function startLocalMode(): Promise<void> {
       store = undefined;
     }
     const engine = createRuleEngine(() => store?.rules() ?? [], (rule, point) => { void runRuleAction(rule, point); });
+    leaks = createLeakWatcher((suspect) => {
+      notify(`${suspect.name} may be leaking memory`, `Its memory has grown by about ${Math.round(suspect.perHourMb)} MB per hour and is now ${suspect.nowGb.toFixed(1)} GB. Restarting it will release the memory.`);
+      audit("leak.suspected", `${suspect.name}: +${Math.round(suspect.perHourMb)} MB/h over ${Math.round(suspect.minutes)} min, now ${suspect.nowGb.toFixed(1)} GB`);
+    });
+    const sampleApps = async (): Promise<void> => {
+      try { leaks?.record(Date.now(), groupProcesses(await ops.processes())); } catch { /* try again next minute */ }
+    };
+    void sampleApps();
+    leakTimer = setInterval(() => void sampleApps(), 60_000);
+    leakTimer.unref();
     tray = createTray({ onOpen: () => { createLocalWindow(); }, onQuit: () => app.quit() });
     sampler = createSampler({
       thresholds: await readThresholds(),
@@ -419,6 +446,14 @@ const readOnlyOps: Record<string, Handler> = {
       }
     }
     return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: "" };
+  },
+  watchlist: () => leaks?.suspects() ?? [],
+  baseline: () => (store ? store.baseline() : { ready: false, cpu: 0, memory: 0, disk: 0, samples: 0 }),
+  diagnose: async (): Promise<OpMap["diagnose"]["result"]> => {
+    if (!sampler) throw new Error("Local monitoring is unavailable.");
+    const snapshot = sampler.snapshot();
+    const [processes, report, startup, swapUsedGb] = await Promise.all([ops.processes(), health.healthReport(), ops.startupItems().catch(() => []), swapUsed()]);
+    return diagnose({ host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks, startupCount: startup.length, uptimeDays: os.uptime() / 86400, swapUsedGb });
   },
   health: () => health.healthReport(),
   checkUpdates: () => health.checkUpdates(),
