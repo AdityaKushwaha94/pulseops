@@ -53,6 +53,10 @@ Privacy: the model is reached only at `127.0.0.1:11434`. Models served from Olla
 
 The Overview shows usage over time (live or 1 hour to 7 days from saved history), internet speed (download and upload, also saved), per-core CPU, a memory breakdown (apps, system, squeezed, cached files, free), a disk ring, the busiest apps by CPU, and the apps using the most memory. Internet speed uses the network adapters' byte counters, so it needs no special permissions.
 
+### Top app and its sub-processes
+
+The Overview picks the app using the most CPU and memory combined, and shows its process count, a ring of its memory by role (for a browser: web pages and tabs, graphics, background services, main process), its own CPU and memory history, and its biggest sub-processes. The dropdown switches to any other top app. Apps are grouped by name, so a browser's helper processes count together.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

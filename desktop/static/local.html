@@ -98,6 +98,15 @@
             </div>
             <div id="chart" class="chart"></div>
           </section>
+          <section class="panel" id="focus">
+            <div class="panel-head">
+              <div><h2 id="focus-title">Top app</h2><p id="focus-sub">Finding the app using the most…</p></div>
+              <div class="panel-tools"><select id="focus-app" class="select" aria-label="Choose an app"></select></div>
+            </div>
+            <div id="focus-stats" class="focus-stats"></div>
+            <div class="focus-grid"><div><p class="mini-title">Memory by part</p><div id="focus-donut" class="donut-wrap"></div></div><div><p class="mini-title">This app over time <span class="legend inline"><span><i class="l-cpu"></i>CPU</span><span><i class="l-memory"></i>Share of memory</span></span></p><div id="focus-chart" class="chart small"></div></div></div>
+            <div><p class="mini-title">Its sub-processes</p><div id="focus-table"></div></div>
+          </section>
           <div class="grid-2">
             <section class="panel">
               <div class="panel-head"><div><h2>Internet speed</h2><p id="net-now">Waiting for data…</p></div><div class="legend"><span><i class="l-down"></i>Download</span><span><i class="l-up"></i>Upload</span></div></div>

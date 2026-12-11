@@ -235,6 +235,92 @@ function bars(host: HTMLElement, rows: { name: string; value: number; text: stri
   }
 }
 
+interface AppGroup { name: string; cpu: number; memKb: number; procs: ProcessRow[] }
+const appHistory = new Map<string, SamplePoint[]>();
+let focusApp: string | null = null;
+let lastGroups: AppGroup[] = [];
+
+function roleOf(name: string): string {
+  const paren = /\(([^)]+)\)\s*$/.exec(name)?.[1];
+  if (paren) {
+    if (/renderer/i.test(paren)) return "Web pages and tabs";
+    if (/gpu/i.test(paren)) return "Graphics";
+    if (/plugin/i.test(paren)) return "Plugins";
+    if (/utility|network|audio|storage/i.test(paren)) return "Background services";
+    return paren;
+  }
+  if (/ Helper/i.test(name)) return "Helper";
+  return "Main process";
+}
+
+function renderFocus(): void {
+  const cores = Math.max(1, state.host?.cpus ?? 1);
+  const totalMem = state.host ? state.host.memoryBytes / 1024 : 1;
+  const ranked = lastGroups.map((g) => ({ g, score: g.cpu / cores / 100 + g.memKb / totalMem })).sort((a, b) => b.score - a.score).slice(0, 8);
+  if (!ranked.length) return;
+  const select = $<HTMLSelectElement>("#focus-app");
+  if (!focusApp || !ranked.some((r) => r.g.name === focusApp)) focusApp = null;
+  const chosenName = focusApp ?? ranked[0]!.g.name;
+  const group = ranked.find((r) => r.g.name === chosenName)!.g;
+  const wanted = ranked.map((r) => r.g.name).join("|");
+  if (select.dataset["names"] !== wanted) {
+    select.replaceChildren(...ranked.map((r, i) => { const o = document.createElement("option"); o.value = r.g.name; o.textContent = `${r.g.name}${i === 0 ? " (top)" : ""}`; return o; }));
+    select.dataset["names"] = wanted;
+  }
+  select.value = chosenName;
+  const cpuPct = group.cpu / cores;
+  const memGb = group.memKb / 1048576;
+  $("#focus-title").textContent = `${group.name}${chosenName === ranked[0]!.g.name ? " is using the most" : ""}`;
+  $("#focus-sub").textContent = `${group.procs.length} process${group.procs.length === 1 ? "" : "es"} running as part of this app`;
+  const stats = $("#focus-stats");
+  stats.replaceChildren();
+  for (const [text, cls] of [[`${cpuPct.toFixed(1)}% of CPU`, cpuPct > 25 ? "amber" : ""], [`${memGb.toFixed(2)} GB memory`, memGb / (totalMem / 1048576) > 0.25 ? "amber" : ""], [`${((group.memKb / totalMem) * 100).toFixed(0)}% of all memory`, "muted-chip"]] as const) stats.append(el("span", `chip ${cls}`, text));
+
+  const byRole = new Map<string, number>();
+  for (const p of group.procs) byRole.set(roleOf(p.name), (byRole.get(roleOf(p.name)) ?? 0) + p.memKb);
+  const roles = [...byRole.entries()].sort((a, b) => b[1] - a[1]);
+  const shown = roles.slice(0, 4).map(([label, kb], i) => ({ label, value: kb, text: `${(kb / 1048576).toFixed(2)} GB`, slot: i + 1 }));
+  const rest = roles.slice(4).reduce((sum, [, kb]) => sum + kb, 0);
+  if (rest > 0) shown.push({ label: "Other", value: rest, text: `${(rest / 1048576).toFixed(2)} GB`, slot: 5 });
+  donut($("#focus-donut"), shown, `${memGb.toFixed(1)} GB`, "total");
+
+  const history = appHistory.get(chosenName) ?? [];
+  drawLines($("#focus-chart"), history, [{ cls: "cpu", get: (p) => p.cpu, area: "g-focus" }, { cls: "memory", get: (p) => p.memory }], {
+    id: "focus", height: 190, yMax: (d) => Math.max(5, niceMax(Math.max(...d.map((p) => Math.max(p.cpu, p.memory))) * 1.2)), axis: (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)}%`,
+    tip: (p) => [["CPU", `${p.cpu.toFixed(1)}%`], ["Memory", `${p.memory.toFixed(1)}% of RAM`]]
+  });
+
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const [label, num] of [["Part", false], ["Role", false], ["ID", true], ["CPU", true], ["Memory", true], ["", false]] as const) { const th = el("th", num ? "num" : "", label); head.append(th); }
+  const thead = el("thead");
+  thead.append(head);
+  table.append(thead);
+  const body = el("tbody");
+  const procs = group.procs.slice().sort((a, b) => b.memKb - a.memKb);
+  const maxKb = Math.max(1, ...procs.map((p) => p.memKb));
+  for (const p of procs.slice(0, 12)) {
+    const tr = el("tr");
+    const bar = el("div", "sizebar");
+    const fill = el("i");
+    fill.style.width = `${Math.max(2, (p.memKb / maxKb) * 100)}%`;
+    bar.append(fill);
+    const cells: [string, string][] = [[p.name, ""], [roleOf(p.name), ""], [String(p.pid), "num"], [`${(p.cpu / cores).toFixed(1)}%`, "num"], [`${(p.memKb / 1048576).toFixed(2)} GB`, "num"]];
+    for (const [text, cls] of cells) tr.append(el("td", cls, text));
+    const barCell = el("td");
+    barCell.append(bar);
+    tr.append(barCell);
+    body.append(tr);
+  }
+  if (procs.length > 12) { const tr = el("tr"); const td = el("td", "", `and ${procs.length - 12} smaller process${procs.length - 12 === 1 ? "" : "es"}`); td.colSpan = 6; tr.append(td); body.append(tr); }
+  table.append(body);
+  const wrap = el("div", "scroll");
+  wrap.append(table);
+  $("#focus-table").replaceChildren(wrap);
+}
+
+$("#focus-app").addEventListener("change", (event) => { focusApp = (event.target as HTMLSelectElement).value; renderFocus(); });
+
 async function refreshTopApps(): Promise<void> {
   if (!document.querySelector("#tab-overview.active")) return;
   try {
@@ -247,6 +333,20 @@ async function refreshTopApps(): Promise<void> {
       map.set(key, g);
     }
     const groups = [...map.entries()].map(([name, g]) => ({ name, ...g }));
+    const procsByGroup = new Map<string, ProcessRow[]>();
+    for (const row of rows) { const key = groupName(row.name); const list = procsByGroup.get(key); if (list) list.push(row); else procsByGroup.set(key, [row]); }
+    lastGroups = groups.map((g) => ({ name: g.name, cpu: g.cpu, memKb: g.memKb, procs: procsByGroup.get(g.name) ?? [] }));
+    const now = Date.now();
+    const coresNow = Math.max(1, state.host?.cpus ?? 1);
+    const ramKb = state.host ? state.host.memoryBytes / 1024 : 1;
+    for (const g of lastGroups) {
+      const list = appHistory.get(g.name) ?? [];
+      list.push({ t: now, cpu: g.cpu / coresNow, memory: (g.memKb / ramKb) * 100, disk: 0, load: 0 });
+      if (list.length > 90) list.shift();
+      appHistory.set(g.name, list);
+    }
+    for (const key of [...appHistory.keys()]) if (!lastGroups.some((g) => g.name === key)) appHistory.delete(key);
+    renderFocus();
     const cores = Math.max(1, state.host?.cpus ?? 1);
     const topCpu = groups.filter((g) => g.cpu >= 1).sort((a, b) => b.cpu - a.cpu).slice(0, 6);
     bars($("#top-cpu"), topCpu.map((g) => ({ name: g.count > 1 ? `${g.name} (${g.count})` : g.name, value: g.cpu, text: `${(g.cpu / cores).toFixed(0)}% of CPU` })), Math.max(10, ...topCpu.map((g) => g.cpu)), "cpu");
