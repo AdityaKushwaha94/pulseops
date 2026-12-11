@@ -510,6 +510,33 @@ async function runInsight(): Promise<void> {
 $("#insight-run").addEventListener("click", () => void runInsight());
 setTimeout(() => void runInsight(), 4000);
 
+/* ---------- Ask your computer and report export ---------- */
+const plainError = (error: unknown, fallback: string): string => (error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : fallback);
+$("#ask-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const question = $<HTMLInputElement>("#ask-input").value.trim();
+  if (!question) return;
+  const body = $("#ask-body");
+  const run = $<HTMLButtonElement>("#ask-run");
+  const model = $<HTMLSelectElement>("#insight-model").value;
+  run.disabled = true;
+  body.hidden = false;
+  body.classList.add("busy");
+  body.textContent = model ? `Reading your history with ${model} on this computer…` : "Reading your history…";
+  api.op("ask", { question, model: model || null, hours: Number($<HTMLSelectElement>("#ask-range").value) })
+    .then((result) => { body.textContent = result.answer + (result.note ? `\n\n${result.note}` : ""); })
+    .catch((error: unknown) => { body.textContent = plainError(error, "Could not answer."); })
+    .finally(() => { body.classList.remove("busy"); run.disabled = false; });
+});
+$("#report-run").addEventListener("click", () => {
+  const button = $<HTMLButtonElement>("#report-run");
+  button.disabled = true;
+  api.op("exportReport", { hours: Number($<HTMLSelectElement>("#ask-range").value), model: $<HTMLSelectElement>("#insight-model").value || null })
+    .then((result) => { if (result.path) $("#insight-sub").textContent = `Report saved to ${result.path}`; })
+    .catch((error: unknown) => { $("#insight-sub").textContent = plainError(error, "Could not save the report."); })
+    .finally(() => { button.disabled = false; });
+});
+
 api.getLocalState().then((snapshot) => {
   state = snapshot;
   for (const key of metricKeys) ($<HTMLFormElement>("#thresholds").elements.namedItem(key) as HTMLInputElement).value = String(state.thresholds[key]);

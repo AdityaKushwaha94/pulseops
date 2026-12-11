@@ -4,6 +4,8 @@ const SAMPLE_INTERVAL_MS = 10_000;
 const RETENTION_MS = 7 * 24 * 3600 * 1000;
 const AUDIT_LIMIT = 200;
 
+export interface Bucket { t: number; cpu: number; cpuMax: number; memory: number; memoryMax: number; disk: number; netIn: number; netOut: number }
+
 export function openStore(file: string) {
   const db = new DatabaseSync(file);
   db.exec(`
@@ -30,9 +32,17 @@ export function openStore(file: string) {
       const range = Math.min(Math.max(rangeMs, 60_000), RETENTION_MS);
       const bucketMs = Math.max(SAMPLE_INTERVAL_MS, Math.ceil(range / 240 / SAMPLE_INTERVAL_MS) * SAMPLE_INTERVAL_MS);
       const rows = db.prepare(
-        "SELECT (t / ?1) * ?1 AS t, AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(disk) AS disk, AVG(load) AS load, AVG(net_in) AS netIn, AVG(net_out) AS netOut FROM samples WHERE t >= ?2 GROUP BY 1 ORDER BY 1"
+        "SELECT CAST(t / ?1 AS INTEGER) * ?1 AS t, AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(disk) AS disk, AVG(load) AS load, AVG(net_in) AS netIn, AVG(net_out) AS netOut FROM samples WHERE t >= ?2 GROUP BY 1 ORDER BY 1"
       ).all(bucketMs, Date.now() - range) as unknown as SamplePoint[];
       return { bucketMs, points: rows.map((r) => ({ t: Number(r.t), cpu: Math.round(r.cpu * 10) / 10, memory: Math.round(r.memory * 10) / 10, disk: Math.round(r.disk * 10) / 10, load: Math.round(r.load * 100) / 100, netIn: Math.round(Number(r.netIn ?? 0)), netOut: Math.round(Number(r.netOut ?? 0)) })) };
+    },
+    buckets(rangeMs: number, bucketMs: number): Bucket[] {
+      const range = Math.min(Math.max(rangeMs, 60_000), RETENTION_MS);
+      const offset = -new Date().getTimezoneOffset() * 60_000;
+      const rows = db.prepare(
+        "SELECT CAST((t + ?1) / ?2 AS INTEGER) * ?2 - ?1 AS t, AVG(cpu) AS cpu, MAX(cpu) AS cpuMax, AVG(memory) AS memory, MAX(memory) AS memoryMax, AVG(disk) AS disk, AVG(net_in) AS netIn, AVG(net_out) AS netOut FROM samples WHERE t >= ?3 GROUP BY 1 ORDER BY 1"
+      ).all(offset, bucketMs, Date.now() - range) as unknown as Bucket[];
+      return rows.map((r) => ({ t: Number(r.t), cpu: Number(r.cpu), cpuMax: Number(r.cpuMax), memory: Number(r.memory), memoryMax: Number(r.memoryMax), disk: Number(r.disk), netIn: Number(r.netIn ?? 0), netOut: Number(r.netOut ?? 0) }));
     },
     audit(action: string, detail: string): void {
       insertAudit.run(Date.now(), action.slice(0, 60), detail.slice(0, 500));

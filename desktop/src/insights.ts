@@ -93,16 +93,20 @@ export async function localModels(): Promise<string[]> {
 
 const SYSTEM = "You are a concise assistant inside a computer monitoring app. Use only the data provided. Write exactly 3 short sentences describing the state of the computer, then up to 3 bullet points of practical advice starting with '- '. Do not invent numbers, do not mention that you are an AI, and use plain language.";
 
-export async function summarizeWithModel(model: string, facts: string): Promise<string> {
+export async function chatWithModel(model: string, system: string, user: string): Promise<string> {
   const response = await fetch(`${OLLAMA}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
-    body: JSON.stringify({ model, stream: false, options: { temperature: 0.2, num_predict: 700 }, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: `Data:\n${facts}` }] })
+    body: JSON.stringify({ model, stream: false, options: { temperature: 0.2, num_predict: 700 }, messages: [{ role: "system", content: system }, { role: "user", content: user }] })
   });
   if (!response.ok) throw new Error(`The local model answered ${response.status}.`);
   const body = (await response.json()) as { message?: { content?: string } };
   const text = (body.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/^[\s\S]*<\/think>/i, "").trim();
   if (!text) throw new Error("The local model returned no text.");
   return text.replace(/^- /gm, "• ");
+}
+
+export function summarizeWithModel(model: string, facts: string): Promise<string> {
+  return chatWithModel(model, SYSTEM, `Data:\n${facts}`);
 }

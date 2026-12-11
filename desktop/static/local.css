@@ -290,3 +290,8 @@ table.data th.num,table.data td.num{text-align:right}
 .daycol .stack{display:flex;flex-direction:column;justify-content:flex-end;border-radius:4px;overflow:hidden;background:var(--surface-2)}
 .daycol .stack i{display:block;width:100%}.daycol .stack .d{background:var(--accent-line)}.daycol .stack .u{background:var(--blue)}
 .daycol span{font-size:10.5px;color:var(--text-3)}
+
+.ask{display:flex;gap:8px;align-items:center;margin-top:14px;flex-wrap:wrap}
+.ask input[type=text]{flex:1;min-width:220px;height:32px;padding:0 10px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg);color:var(--text);outline:none}
+.ask input[type=text]:focus{box-shadow:var(--ring)}
+.ask-body{margin-top:10px;padding:12px 14px;border-left:3px solid var(--accent);border-radius:4px}

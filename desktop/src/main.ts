@@ -5,7 +5,8 @@ import * as apps from "./apps";
 import * as scan from "./scan";
 import * as health from "./health";
 import { checkForUpdates } from "./updater";
-import { buildFacts, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
+import { buildFacts, chatWithModel, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
+import { ASK_SYSTEM, answerWithoutModel, buildDigest, buildReportHtml, digestText } from "./report";
 import { diagnose } from "./diagnose";
 import { runSpeedTest } from "./speedtest";
 import { createLeakWatcher } from "./leaks";
@@ -477,6 +478,23 @@ const readOnlyOps: Record<string, Handler> = {
     }
     return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: "" };
   },
+  ask: async ({ question, model, hours }: OpMap["ask"]["args"]): Promise<OpMap["ask"]["result"]> => {
+    if (!store) throw new Error("History is unavailable.");
+    const text = String(question ?? "").trim();
+    if (!text || text.length > 500) throw new Error("Type a question of up to 500 characters.");
+    const digest = buildDigest(store, Number(hours) === 24 ? 24 : 168);
+    const models = await localModels();
+    if (model && models.includes(String(model))) {
+      try {
+        const answer = await chatWithModel(String(model), ASK_SYSTEM, `Recorded history:\n${digestText(digest)}\n\nQuestion: ${text}`);
+        audit("ask.model", `${model}`);
+        return { answer, source: "model", model: String(model), note: "" };
+      } catch (error) {
+        return { answer: answerWithoutModel(digest), source: "history", model: "", note: `The local model failed (${error instanceof Error ? error.message : "unknown error"}).` };
+      }
+    }
+    return { answer: answerWithoutModel(digest), source: "history", model: "", note: models.length ? "Pick a local model to get a written answer." : "Install Ollama and pull a model to get written answers." };
+  },
   dataUsage: () => {
     const base = store ? store.usageDays(400) : { days: [], since: "" };
     const day = new Date().toLocaleDateString("en-CA");
@@ -585,6 +603,32 @@ const guardedOps: Record<string, Handler> = {
     }
     audit("app.uninstall", `${path.basename(appPath)}: ${trashed} item(s) moved to the trash, ${failed} failed`);
     return { trashed, failed };
+  },
+  async exportReport({ hours, model }: OpMap["exportReport"]["args"]) {
+    if (!store || !sampler) throw new Error("History is unavailable.");
+    const span = Number(hours) === 24 ? 24 : 168;
+    const digest = buildDigest(store, span);
+    const snapshot = sampler.snapshot();
+    const [processes, report, models] = await Promise.all([ops.processes(), health.healthReport(), localModels()]);
+    const input: InsightInput = { host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks };
+    let summary = summarizeByRules(input);
+    let summarySource = "Built-in analysis, no AI model used.";
+    if (model && models.includes(String(model))) {
+      try { summary = await summarizeWithModel(String(model), buildFacts(input).facts); summarySource = `Written by ${model}, running on this device.`; } catch { /* keep built-in summary */ }
+    }
+    const topApps = groupProcesses(processes).sort((a, b) => b.memKb - a.memKb).slice(0, 5).map((g) => `${g.name}: ${(g.memKb / 1048576).toFixed(1)} GB memory, ${g.cpu.toFixed(0)}% CPU`);
+    const html = buildReportHtml({ digest, hostLine: `${os.hostname()} · ${snapshot.host.platform} ${snapshot.host.arch} · ${snapshot.host.cpus} cores`, summary, summarySource, warnings: report.checks.filter((c) => c.status === "warn").map((c) => `${c.label}: ${c.detail}`), topApps });
+    const options: Electron.SaveDialogOptions = { title: "Save report", defaultPath: path.join(app.getPath("documents"), `PulseOps report ${new Date().toLocaleDateString("en-CA")}.pdf`), filters: [{ name: "PDF", extensions: ["pdf"] }] };
+    const chosen = await (localWindow ? dialog.showSaveDialog(localWindow, options) : dialog.showSaveDialog(options));
+    if (chosen.canceled || !chosen.filePath) return { cancelled: true };
+    const printer = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false, contextIsolation: true } });
+    try {
+      await printer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      const pdf = await printer.webContents.printToPDF({ printBackground: true, pageSize: "A4", margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } });
+      await writeFile(chosen.filePath, pdf);
+    } finally { printer.destroy(); }
+    audit("report.export", `${span} hours saved as ${path.basename(chosen.filePath)}`);
+    return { path: chosen.filePath };
   },
   async revealItem({ path: value }: OpMap["revealItem"]["args"]) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
   async chooseFolder() {

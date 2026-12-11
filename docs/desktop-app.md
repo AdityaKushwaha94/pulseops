@@ -69,6 +69,12 @@ The Network page shows download and upload speed right now, data used today, ove
 
 The speed test runs only when you click it and confirm. It talks to Cloudflare's public speed server (`speed.cloudflare.com`), measures each direction for about 9 seconds over four separate connections (ignoring the first 1.5 seconds of ramp-up), and uses roughly 50 to 100 MB on a fast connection (less on a slow one). Nothing about you or the computer is sent.
 
+### Ask your computer and report export
+
+The Summary panel has an "Ask" box that answers questions about the last 24 hours or 7 days from the recorded history, for example "why was it slow yesterday afternoon?". The history is bucketed in 30 minute steps with the average and the highest reading, so short spikes are not averaged away. With a local Ollama model selected the answer is written in plain language and quotes the real numbers and times; without one, the app shows the matching facts from the history. Nothing leaves the device.
+
+"Export report" saves a PDF (summary, highlights, CPU and memory chart, per-day table, data usage, top apps, health warnings) to a location you choose in the save dialog. The PDF is rendered in a hidden, sandboxed window with scripts disabled.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

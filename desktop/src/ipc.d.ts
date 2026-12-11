@@ -110,3 +110,8 @@ interface OpMap {
   appUsage: { args: { days: number }; result: { supported: boolean; note: string; rows: AppUsageRow[] } };
   speedTest: { args: Record<string, never>; result: Cancellable & { downloadMbps?: number; uploadMbps?: number; latencyMs?: number; server?: string; usedMb?: number } };
 }
+
+interface OpMap {
+  ask: { args: { question: string; model?: string | null; hours?: number }; result: { answer: string; source: "model" | "history"; model: string; note: string } };
+  exportReport: { args: { hours: number; model?: string | null }; result: Cancellable & { path?: string } };
+}
