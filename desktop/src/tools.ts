@@ -1,0 +1,320 @@
+(() => {
+const api = window.pulseOpsDesktop;
+const $ = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document): T => {
+  const node = root.querySelector<T>(selector);
+  if (!node) throw new Error(`Missing ${selector}`);
+  return node;
+};
+
+type Child = Node | string | number | null | undefined | false;
+type Props = Record<string, unknown>;
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...kids: Child[]): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = String(value);
+    else if (key.startsWith("on") && typeof value === "function") node.addEventListener(key.slice(2), value as EventListener);
+    else if (key in node) (node as unknown as Props)[key] = value;
+    else node.setAttribute(key, String(value));
+  }
+  node.append(...kids.filter((kid): kid is Node | string | number => kid !== null && kid !== undefined && kid !== false).map((kid) => (typeof kid === "number" ? String(kid) : kid)));
+  return node;
+}
+
+function bytes(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1; }
+  return `${value >= 100 || i === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`;
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+function toast(message: string): void {
+  const node = $("#toast");
+  node.textContent = message;
+  node.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove("show"), 3600);
+}
+
+const cleanError = (error: unknown): string => String((error as Error)?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+
+async function call<K extends keyof OpMap>(name: K, args: OpMap[K]["args"]): Promise<OpMap[K]["result"]> {
+  try {
+    return await api.op(name, args);
+  } catch (error) {
+    toast(cleanError(error));
+    throw error;
+  }
+}
+
+function ask(title: string, value = ""): Promise<string | null> {
+  const dialog = $<HTMLDialogElement>("#ask");
+  $("#ask-title").textContent = title;
+  const input = $<HTMLInputElement>("#ask-input");
+  input.value = value;
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok" && input.value.trim() ? input.value.trim() : null), { once: true });
+    dialog.showModal();
+    input.focus();
+    input.select();
+  });
+}
+
+interface Column<R> { key: string; label: string; num?: boolean; sort?: boolean; render?: (row: R) => Node | string | number }
+interface TableOptions<R> { sortKey?: string; sortDir?: number; onSort?: (key: string) => void; isSelected?: (row: R) => boolean; empty?: string }
+
+function table<R>(columns: Column<R>[], rows: R[], options: TableOptions<R> = {}): HTMLElement {
+  const head = h("tr", {}, ...columns.map((c) => {
+    const th = h("th", { class: `${c.num ? "num" : ""} ${c.sort ? "sortable" : ""}` }, c.label + (options.sortKey === c.key ? ((options.sortDir ?? 1) > 0 ? " ▲" : " ▼") : ""));
+    if (c.sort) th.addEventListener("click", () => options.onSort?.(c.key));
+    return th;
+  }));
+  const body = rows.map((row) => h("tr", { class: options.isSelected?.(row) ? "sel" : "" }, ...columns.map((c) => {
+    const cell = h("td", { class: c.num ? "num" : "" });
+    const value = c.render ? c.render(row) : (row as Record<string, unknown>)[c.key];
+    cell.append(value instanceof Node ? value : String(value ?? ""));
+    return cell;
+  })));
+  if (!rows.length) body.push(h("tr", {}, h("td", { colSpan: columns.length, class: "muted" }, options.empty ?? "Nothing to show.")));
+  return h("div", { class: "scroll" }, h("table", { class: "data" }, h("thead", {}, head), h("tbody", {}, ...body)));
+}
+
+const panel = (title: string, subtitle: string | null, ...content: Child[]): HTMLElement =>
+  h("section", { class: "panel" }, h("div", { class: "panel-head" }, h("div", {}, h("h2", {}, title), subtitle ? h("p", {}, subtitle) : null)), ...content);
+
+/* ---------- Files ---------- */
+interface FilesState { data: DirListing | null; cwd: string; selected: Set<string>; host: HostInfo; results: { path: string; dir: boolean }[] | null }
+const files: FilesState = { data: null, cwd: "", selected: new Set(), host: null as unknown as HostInfo, results: null };
+const trashName = (): string => (files.host.platform === "win32" ? "Recycle Bin" : "Trash");
+
+async function filesLoad(dir: string): Promise<void> {
+  try {
+    files.data = await call("listDir", { path: dir });
+    files.cwd = files.data.path;
+    files.selected.clear();
+    files.results = null;
+    filesRender();
+  } catch { /* toast shown */ }
+}
+
+function joinPath(dir: string, name: string): string {
+  return dir.endsWith(files.host.sep) ? dir + name : dir + files.host.sep + name;
+}
+
+function selectedPaths(): string[] {
+  if (files.results) return files.results.filter((r) => files.selected.has(r.path)).map((r) => r.path);
+  return [...files.selected].map((name) => joinPath(files.cwd, name));
+}
+
+async function transfer(kind: "copy" | "move"): Promise<void> {
+  const paths = selectedPaths();
+  if (!paths.length) { toast("Select items first."); return; }
+  const { path: folder } = await call("chooseFolder", {});
+  if (!folder) return;
+  let done = 0;
+  for (const source of paths) {
+    try { await call(kind === "copy" ? "copyItem" : "moveItem", { source, folder }); done += 1; } catch { break; }
+  }
+  if (done) toast(`${kind === "copy" ? "Copied" : "Moved"} ${done} item${done === 1 ? "" : "s"}.`);
+  await filesLoad(files.cwd);
+}
+
+interface FileRow { name: string; dir: boolean; path?: string; size?: number; mtime?: number }
+
+function filesRender(): void {
+  const root = $("#tab-files");
+  const d = files.data;
+  if (!d) return;
+  const rows: FileRow[] = files.results
+    ? files.results.map((r) => ({ name: r.path, dir: r.dir, path: r.path }))
+    : d.entries.slice().sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  const key = (row: FileRow): string => (files.results ? row.path ?? row.name : row.name);
+  const fullPath = (row: FileRow): string => (files.results ? row.path ?? row.name : joinPath(files.cwd, row.name));
+  const one = (): boolean => selectedPaths().length === 1;
+  const shortcuts = Object.entries({ Home: files.host.dirs.home, Desktop: files.host.dirs.desktop, Documents: files.host.dirs.documents, Downloads: files.host.dirs.downloads });
+  const searchInput = h("input", { class: "grow", type: "search", placeholder: `Search inside ${files.cwd}`, maxLength: 100 });
+  const runSearch = async (): Promise<void> => {
+    if (!searchInput.value.trim()) { await filesLoad(files.cwd); return; }
+    toast("Searching…");
+    try {
+      const found = await call("search", { root: files.cwd, query: searchInput.value });
+      files.results = found.results;
+      files.selected.clear();
+      filesRender();
+      if (found.partial) toast("Showing the first matches. Narrow the search for more.");
+    } catch { /* toast shown */ }
+  };
+  searchInput.addEventListener("keydown", (e) => { if (e.key === "Enter") void runSearch(); });
+  const columns: Column<FileRow>[] = [
+    { key: "sel", label: "", render: (r) => h("input", { type: "checkbox", checked: files.selected.has(key(r)), "aria-label": "Select", onchange: (e: Event) => { (e.target as HTMLInputElement).checked ? files.selected.add(key(r)) : files.selected.delete(key(r)); filesRender(); } }) },
+    { key: "name", label: "Name", render: (r) => h("span", { class: `name-cell ${r.dir ? "dir" : ""}`, onclick: () => { if (r.dir) void filesLoad(fullPath(r)); else api.op("openItem", { path: fullPath(r) }).catch((err) => toast(cleanError(err))); } }, (r.dir ? "📁 " : "") + (files.results ? r.path ?? r.name : r.name)) }
+  ];
+  if (!files.results) columns.push({ key: "size", label: "Size", num: true, render: (r) => (r.dir ? "—" : bytes(r.size ?? 0)) }, { key: "mtime", label: "Modified", render: (r) => new Date(r.mtime ?? 0).toLocaleString() });
+  const guard = (fn: () => Promise<void>) => () => { void fn().catch(() => { /* toast shown */ }); };
+  root.replaceChildren(panel("Files", `Browse, search and organize. Deletions go to the ${trashName()} after you confirm.`,
+    h("div", { class: "toolbar" },
+      ...shortcuts.map(([label, dir]) => h("button", { class: "ghost small", onclick: () => void filesLoad(dir) }, label)),
+      h("button", { class: "ghost small", disabled: !d.parent, onclick: () => { if (d.parent) void filesLoad(d.parent); } }, "↑ Up"),
+      h("button", { class: "ghost small", onclick: () => void filesLoad(files.cwd) }, "↻ Refresh")),
+    h("div", { class: "crumbs" }, files.results ? `${files.results.length} results in ${files.cwd}` : d.path),
+    h("div", { class: "toolbar" }, searchInput, h("button", { class: "ghost small", onclick: () => void runSearch() }, "Search"),
+      h("button", { class: "ghost small", onclick: guard(async () => { const name = await ask("New folder name"); if (name) { await call("makeFolder", { folder: files.cwd, name }); await filesLoad(files.cwd); } }) }, "New folder"),
+      h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { const p = selectedPaths()[0] ?? ""; const name = await ask("Rename to", p.split(files.host.sep).pop() ?? ""); if (name) { await call("renameItem", { source: p, name }); await filesLoad(files.cwd); } }) }, "Rename"),
+      h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { await call("revealItem", { path: selectedPaths()[0] ?? "" }); }) }, "Show in folder"),
+      h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("copy") }, "Copy to…"),
+      h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("move") }, "Move to…"),
+      h("button", { class: "ghost small danger", disabled: !selectedPaths().length, onclick: guard(async () => { const r = await call("trash", { paths: selectedPaths() }); if (r.moved) toast(`Moved ${r.moved} to the ${trashName()}.${r.failed ? ` ${r.failed} failed.` : ""}`); await filesLoad(files.cwd); }) }, "Move to Trash")),
+    table(columns, rows, { isSelected: (r) => files.selected.has(key(r)), empty: "This folder is empty." }),
+    d.truncated ? h("p", { class: "muted" }, "Showing the first 5,000 items.") : null));
+}
+
+/* ---------- Processes ---------- */
+type ProcKey = "name" | "pid" | "user" | "cpu" | "memKb";
+const procs: { rows: ProcessRow[]; filter: string; sortKey: ProcKey; sortDir: number; timer: ReturnType<typeof setInterval> | undefined } = { rows: [], filter: "", sortKey: "cpu", sortDir: -1, timer: undefined };
+
+async function procsLoad(): Promise<void> {
+  try { procs.rows = await call("processes", {}); procsRender(); } catch { /* toast shown */ }
+}
+
+function procsRender(): void {
+  const root = $("#tab-processes");
+  const needle = procs.filter.toLowerCase();
+  const compare = (a: ProcessRow, b: ProcessRow): number => {
+    const x = a[procs.sortKey];
+    const y = b[procs.sortKey];
+    return (typeof x === "string" ? x.localeCompare(String(y)) : Number(x) - Number(y)) * procs.sortDir;
+  };
+  const rows = procs.rows.filter((p) => !needle || p.name.toLowerCase().includes(needle) || String(p.pid) === needle || p.user.toLowerCase().includes(needle)).sort(compare).slice(0, 400);
+  const existing = document.querySelector<HTMLInputElement>("#proc-filter");
+  const filterInput = existing ?? h("input", { id: "proc-filter", class: "grow", type: "search", placeholder: "Filter by name, user or PID", maxLength: 80, oninput: (e: Event) => { procs.filter = (e.target as HTMLInputElement).value; procsRender(); } });
+  const focused = document.activeElement === filterInput;
+  const stop = (p: ProcessRow, force: boolean) => () => {
+    call("killProcess", { pid: p.pid, name: p.name, force }).then((r) => { if (!r.cancelled) { toast(`${force ? "Force quit" : "Asked"} ${p.name}${force ? "" : " to quit"}.`); setTimeout(() => void procsLoad(), 700); } }).catch(() => { /* toast shown */ });
+  };
+  const columns: Column<ProcessRow>[] = [
+    { key: "name", label: "Process", sort: true }, { key: "pid", label: "PID", num: true, sort: true }, { key: "user", label: "User", sort: true },
+    { key: "cpu", label: "CPU %", num: true, sort: true, render: (p) => p.cpu.toFixed(1) },
+    { key: "memKb", label: "Memory", num: true, sort: true, render: (p) => bytes(p.memKb * 1024) },
+    { key: "act", label: "", render: (p) => h("span", {}, h("button", { class: "ghost small", onclick: stop(p, false) }, "Quit"), " ", h("button", { class: "ghost small danger", onclick: stop(p, true) }, "Force")) }
+  ];
+  root.replaceChildren(panel("Processes", `${procs.rows.length} running · refreshes every 3 seconds`,
+    h("div", { class: "toolbar" }, filterInput),
+    table(columns, rows, { sortKey: procs.sortKey, sortDir: procs.sortDir, onSort: (k) => { const next = k as ProcKey; procs.sortDir = procs.sortKey === next ? -procs.sortDir : -1; procs.sortKey = next; procsRender(); } })));
+  if (focused) filterInput.focus();
+}
+
+/* ---------- Network ---------- */
+async function networkLoad(): Promise<void> {
+  const root = $("#tab-network");
+  try {
+    const [ifaces, listening, established] = await Promise.all([call("interfaces", {}), call("connections", { state: "LISTEN" }), call("connections", { state: "ESTABLISHED" })]);
+    const host = h("input", { class: "grow", placeholder: "example.com or 8.8.8.8", maxLength: 253 });
+    const out = h("pre", { class: "out" }, "Results appear here.");
+    const tool = async (name: "ping" | "lookup"): Promise<void> => {
+      out.textContent = "Working…";
+      try {
+        if (name === "ping") out.textContent = (await call("ping", { host: host.value })).output;
+        else out.textContent = (await call("lookup", { host: host.value })).addresses.join("\n");
+      } catch { out.textContent = "Failed."; }
+    };
+    const conn = (withRemote: boolean): Column<Connection>[] => [{ key: "process", label: "Process", render: (c) => c.process || "—" }, { key: "pid", label: "PID", num: true }, { key: "local", label: "Local address" }, ...(withRemote ? [{ key: "remote", label: "Remote address" }] : [])];
+    root.replaceChildren(
+      panel("Network tools", "Check reachability and name resolution", h("div", { class: "toolbar" }, host, h("button", { class: "ghost small", onclick: () => void tool("ping") }, "Ping"), h("button", { class: "ghost small", onclick: () => void tool("lookup") }, "DNS lookup")), out),
+      panel("Interfaces", `${ifaces.length} addresses`, table<NetInterface>([{ key: "name", label: "Interface" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "MAC" }, { key: "internal", label: "Loopback", render: (r) => (r.internal ? "yes" : "") }], ifaces)),
+      panel("Listening ports", "Programs accepting connections on this computer", table(conn(false), listening, { empty: "No listening ports found." })),
+      panel("Active connections", `${established.length} established`, table(conn(true), established, { empty: "No active connections." })),
+      h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void networkLoad() }, "↻ Refresh")));
+  } catch { /* toast shown */ }
+}
+
+/* ---------- Startup ---------- */
+async function startupLoad(): Promise<void> {
+  const root = $("#tab-startup");
+  try {
+    const items = await call("startupItems", {});
+    const remove = (i: StartupItem) => () => {
+      call("removeStartup", { id: i.id }).then((r) => { if (r.removed) { toast(`${i.name} removed from startup.`); void startupLoad(); } }).catch(() => { /* toast shown */ });
+    };
+    root.replaceChildren(panel("Startup items", "Programs that run when you sign in. Removing one is reversible on macOS and Linux (Trash).",
+      table<StartupItem>([{ key: "name", label: "Name" }, { key: "kind", label: "Type" }, { key: "scope", label: "Scope" },
+        { key: "act", label: "", render: (i) => (i.removable ? h("button", { class: "ghost small danger", onclick: remove(i) }, "Remove") : h("span", { class: "muted" }, "needs admin")) }], items, { empty: "No startup items found." })));
+  } catch { /* toast shown */ }
+}
+
+/* ---------- Storage ---------- */
+const storage: { targets: CleanupTarget[] | null; dir: string | null; data: { path: string; rows: SizeRow[] } | null; selected: Set<string> } = { targets: null, dir: null, data: null, selected: new Set() };
+
+async function storageLoad(): Promise<void> {
+  const root = $("#tab-storage");
+  if (!storage.targets) root.replaceChildren(panel("Storage", "Measuring cleanup candidates…"));
+  try {
+    storage.targets ??= await call("targets", {});
+    storageRender();
+  } catch { /* toast shown */ }
+}
+
+async function analyze(dir: string): Promise<void> {
+  storage.dir = dir;
+  storage.selected.clear();
+  storage.data = null;
+  storageRender();
+  try { storage.data = await call("sizes", { path: dir }); } catch { storage.dir = null; }
+  storageRender();
+}
+
+function storageRender(): void {
+  const root = $("#tab-storage");
+  const targets = storage.targets ?? [];
+  const max = Math.max(1, ...(storage.data?.rows.map((r) => r.bytes) ?? [1]));
+  const sep = files.host.sep;
+  const child = (dir: string, name: string): string => (dir.endsWith(sep) ? dir + name : dir + sep + name);
+  const cards = h("div", { class: "cards" }, ...targets.map((t) => h("div", { class: "card-mini" }, h("span", { class: "muted" }, t.label), h("strong", {}, t.missing ? "—" : (t.partial ? "≥ " : "") + bytes(t.bytes)), h("button", { class: "ghost small", disabled: Boolean(t.missing), onclick: () => void analyze(t.path) }, "Inspect"))));
+  const chosen = storage.data ? storage.data.rows.filter((r) => storage.selected.has(r.name)) : [];
+  const total = chosen.reduce((sum, r) => sum + r.bytes, 0);
+  const sections: HTMLElement[] = [panel("Storage cleanup", `Find what is using space. Nothing is removed until you confirm, and removed items go to the ${trashName()}.`, cards,
+    h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => { storage.targets = null; storage.data = null; storage.dir = null; void storageLoad(); } }, "↻ Re-measure"), h("button", { class: "ghost small", onclick: () => void analyze(files.host.dirs.home) }, "Inspect home folder")))];
+  const dir = storage.dir;
+  if (dir) {
+    const columns: Column<SizeRow>[] = [
+      { key: "sel", label: "", render: (r) => h("input", { type: "checkbox", checked: storage.selected.has(r.name), "aria-label": "Select", onchange: (e: Event) => { (e.target as HTMLInputElement).checked ? storage.selected.add(r.name) : storage.selected.delete(r.name); storageRender(); } }) },
+      { key: "name", label: "Name", render: (r) => h("span", { class: `name-cell ${r.dir ? "dir" : ""}`, onclick: () => { if (r.dir) void analyze(child(dir, r.name)); } }, (r.dir ? "📁 " : "") + r.name) },
+      { key: "bytes", label: "Size", num: true, render: (r) => (r.partial ? "≥ " : "") + bytes(r.bytes) },
+      { key: "bar", label: "", render: (r) => h("div", { class: "sizebar" }, h("i", { style: `width:${Math.max(2, (r.bytes / max) * 100)}%` })) }
+    ];
+    const trashSelected = (): void => {
+      call("trash", { paths: chosen.map((c) => child(dir, c.name)) }).then(async (r) => { if (r.moved) toast(`Freed about ${bytes(total)}.`); storage.targets = null; await analyze(dir); }).catch(() => { /* toast shown */ });
+    };
+    sections.push(panel(dir, storage.data ? "Largest first. Sizes for very large folders may be approximate." : "Measuring…",
+      storage.data ? table(columns, storage.data.rows, { isSelected: (r) => storage.selected.has(r.name), empty: "Empty." }) : null,
+      h("div", { class: "toolbar" }, h("button", { class: "ghost small danger", disabled: !chosen.length, onclick: trashSelected }, chosen.length ? `Move ${chosen.length} to Trash (${bytes(total)})` : "Move selected to Trash"))));
+  }
+  root.replaceChildren(...sections);
+}
+
+/* ---------- Tabs ---------- */
+type Tab = "files" | "processes" | "network" | "startup" | "storage";
+const loaders: Record<Tab, () => Promise<void>> = {
+  files: async () => { if (!files.data) await filesLoad(files.host.dirs.home); },
+  processes: () => procsLoad(),
+  network: () => networkLoad(),
+  startup: () => startupLoad(),
+  storage: () => storageLoad()
+};
+
+function show(tab: string): void {
+  for (const button of document.querySelectorAll<HTMLElement>("#tabs button")) button.classList.toggle("active", button.dataset["tab"] === tab);
+  for (const panelNode of document.querySelectorAll<HTMLElement>(".tab")) panelNode.classList.toggle("active", panelNode.id === `tab-${tab}`);
+  clearInterval(procs.timer);
+  if (tab === "processes") procs.timer = setInterval(() => void procsLoad(), 3000);
+  void loaders[tab as Tab]?.();
+}
+
+$("#tabs").addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLElement>("button[data-tab]");
+  if (button?.dataset["tab"]) show(button.dataset["tab"]);
+});
+
+api.op("hostInfo", {}).then((host) => { files.host = host; });
+})();

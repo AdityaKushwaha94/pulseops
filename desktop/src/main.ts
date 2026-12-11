@@ -1,13 +1,13 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell } = require("electron");
-const ops = require("./ops.cjs");
-const { createSampler, defaultThresholds, sanitizeThresholds } = require("./sampler.cjs");
-const { readFile, writeFile, mkdir, rename } = require("node:fs/promises");
-const path = require("node:path");
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import * as ops from "./ops";
+import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
+import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
+import path from "node:path";
 
 const appScheme = "pulseops";
 const connectPage = `${appScheme}://app/connect`;
 const connectionFile = () => path.join(app.getPath("userData"), "connection.json");
-const assets = {
+const assets: Record<string, [string, string]> = {
   "/connect": ["connect.html", "text/html; charset=utf-8"],
   "/connect.js": ["connect.js", "text/javascript; charset=utf-8"],
   "/connect.css": ["connect.css", "text/css; charset=utf-8"],
@@ -23,13 +23,13 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
 }]);
 
-let connectWindow;
-let dashboardWindow;
-let localWindow;
-let sampler;
+let connectWindow: BrowserWindow | undefined;
+let dashboardWindow: BrowserWindow | undefined;
+let localWindow: BrowserWindow | undefined;
+let sampler: ReturnType<typeof createSampler> | undefined;
 let connectionMessage = "";
 
-function parseServerUrl(value) {
+function parseServerUrl(value: unknown): string {
   if (typeof value !== "string" || value.length > 2048) {
     throw new Error("Enter a valid PulseOps server address.");
   }
@@ -51,7 +51,7 @@ function parseServerUrl(value) {
   return url.origin;
 }
 
-async function readServerUrl() {
+async function readServerUrl(): Promise<string | null> {
   try {
     const stored = JSON.parse(await readFile(connectionFile(), "utf8"));
     if (stored.mode === "local") return null;
@@ -61,7 +61,7 @@ async function readServerUrl() {
   }
 }
 
-async function readMode() {
+async function readMode(): Promise<"local" | "server"> {
   try {
     return JSON.parse(await readFile(connectionFile(), "utf8")).mode === "local" ? "local" : "server";
   } catch {
@@ -69,14 +69,14 @@ async function readMode() {
   }
 }
 
-async function writeAtomic(file, data) {
+async function writeAtomic(file: string, data: unknown): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
   const temporaryFile = `${file}.${process.pid}.tmp`;
   await writeFile(temporaryFile, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
   await rename(temporaryFile, file);
 }
 
-async function readThresholds() {
+async function readThresholds(): Promise<Thresholds> {
   try {
     return sanitizeThresholds(JSON.parse(await readFile(settingsFile(), "utf8")).thresholds);
   } catch {
@@ -84,7 +84,7 @@ async function readThresholds() {
   }
 }
 
-async function saveServerUrl(url) {
+async function saveServerUrl(url: string): Promise<void> {
   const file = connectionFile();
   await mkdir(path.dirname(file), { recursive: true });
   const temporaryFile = `${file}.${process.pid}.tmp`;
@@ -92,7 +92,8 @@ async function saveServerUrl(url) {
   await rename(temporaryFile, file);
 }
 
-function isLocalFrame(event) {
+function isLocalFrame(event: IpcMainInvokeEvent): boolean {
+  if (!event.senderFrame) return false;
   if (event.senderFrame !== event.sender.mainFrame) return false;
   try {
     const url = new URL(event.senderFrame.url);
@@ -102,7 +103,8 @@ function isLocalFrame(event) {
   }
 }
 
-function isConnectFrame(event) {
+function isConnectFrame(event: IpcMainInvokeEvent): boolean {
+  if (!event.senderFrame) return false;
   if (event.senderFrame !== event.sender.mainFrame) return false;
   try {
     const url = new URL(event.senderFrame.url);
@@ -112,7 +114,7 @@ function isConnectFrame(event) {
   }
 }
 
-function secureWindowOptions(extra = {}) {
+function secureWindowOptions(extra: Electron.BrowserWindowConstructorOptions = {}): Electron.BrowserWindowConstructorOptions {
   return {
     width: 1440,
     height: 920,
@@ -124,7 +126,7 @@ function secureWindowOptions(extra = {}) {
   };
 }
 
-function createConnectWindow() {
+function createConnectWindow(): BrowserWindow {
   if (connectWindow && !connectWindow.isDestroyed()) {
     connectWindow.show();
     connectWindow.focus();
@@ -138,7 +140,7 @@ function createConnectWindow() {
     minHeight: 560,
     title: "Connect to PulseOps",
     webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
+      preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: false,
@@ -164,7 +166,7 @@ function createConnectWindow() {
   return window;
 }
 
-function createLocalWindow() {
+function createLocalWindow(): BrowserWindow {
   if (localWindow && !localWindow.isDestroyed()) {
     localWindow.show();
     localWindow.focus();
@@ -174,7 +176,7 @@ function createLocalWindow() {
   const window = new BrowserWindow(secureWindowOptions({
     title: "PulseOps",
     webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
+      preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: false,
@@ -198,7 +200,7 @@ function createLocalWindow() {
   return window;
 }
 
-async function startLocalMode() {
+async function startLocalMode(): Promise<void> {
   if (!sampler) {
     sampler = createSampler({
       thresholds: await readThresholds(),
@@ -219,7 +221,7 @@ async function startLocalMode() {
   createLocalWindow();
 }
 
-function isSameOrigin(target, expectedOrigin) {
+function isSameOrigin(target: string, expectedOrigin: string): boolean {
   try {
     return new URL(target).origin === expectedOrigin;
   } catch {
@@ -227,7 +229,7 @@ function isSameOrigin(target, expectedOrigin) {
   }
 }
 
-function createDashboardWindow(serverUrl) {
+function createDashboardWindow(serverUrl: string): BrowserWindow {
   const expectedOrigin = new URL(serverUrl).origin;
   if (dashboardWindow && !dashboardWindow.isDestroyed()) dashboardWindow.close();
 
@@ -276,7 +278,7 @@ ipcMain.handle("pulseops:get-connection", async (event) => {
   return { url: await readServerUrl() ?? "", message: connectionMessage };
 });
 
-ipcMain.handle("pulseops:connect", async (event, value) => {
+ipcMain.handle("pulseops:connect", async (event, value: unknown) => {
   if (!isConnectFrame(event)) throw new Error("Connection settings are unavailable.");
   const url = parseServerUrl(value);
   try {
@@ -310,7 +312,7 @@ ipcMain.handle("pulseops:local-state", (event) => {
   return sampler.snapshot();
 });
 
-ipcMain.handle("pulseops:set-thresholds", async (event, value) => {
+ipcMain.handle("pulseops:set-thresholds", async (event, value: unknown) => {
   if (!isLocalFrame(event) || !sampler) throw new Error("Local monitoring is unavailable.");
   const thresholds = sampler.setThresholds(value);
   try {
@@ -322,26 +324,28 @@ ipcMain.handle("pulseops:set-thresholds", async (event, value) => {
 });
 
 const executableExtensions = new Set([".app", ".exe", ".bat", ".cmd", ".com", ".msi", ".scr", ".ps1", ".sh", ".command", ".pkg", ".dmg", ".jar", ".vbs"]);
-const readOnlyOps = {
+type Handler = (args: any) => unknown;
+const readOnlyOps: Record<string, Handler> = {
   hostInfo: () => ({
     platform: process.platform,
     sep: path.sep,
     dirs: { home: app.getPath("home"), desktop: app.getPath("desktop"), documents: app.getPath("documents"), downloads: app.getPath("downloads") }
   }),
-  listDir: ({ path: value }) => ops.listDir(value), search: ops.search, sizes: ({ path: value }) => ops.sizes(value), targets: ops.targets,
+  listDir: ({ path: value }: OpMap["listDir"]["args"]) => ops.listDir(value), search: ops.search, sizes: ({ path: value }: OpMap["sizes"]["args"]) => ops.sizes(value), targets: ops.targets,
   processes: ops.processes, interfaces: ops.interfaces, connections: ops.connections,
   ping: ops.ping, lookup: ops.lookup, startupItems: ops.startupItems,
   makeFolder: ops.makeFolder, renameItem: ops.renameItem, copyItem: ops.copyItem, moveItem: ops.moveItem
 };
 
-function askConfirm(message, detail, action) {
-  return dialog.showMessageBox(localWindow, {
+function askConfirm(message: string, detail: string, action: string): Promise<boolean> {
+  const options: Electron.MessageBoxOptions = {
     type: "warning", buttons: [action, "Cancel"], defaultId: 1, cancelId: 1, noLink: true, message, detail: detail.slice(0, 1500)
-  }).then(({ response }) => response === 0);
+  };
+  return (localWindow ? dialog.showMessageBox(localWindow, options) : dialog.showMessageBox(options)).then(({ response }) => response === 0);
 }
 
-const guardedOps = {
-  async trash({ paths }) {
+const guardedOps: Record<string, Handler> = {
+  async trash({ paths }: OpMap["trash"]["args"]) {
     if (!Array.isArray(paths) || !paths.length || paths.length > 500) throw new Error("Select between 1 and 500 items.");
     const targets = paths.map(ops.absPath);
     if (targets.some(ops.isProtected)) throw new Error("A selected item is protected and cannot be removed here.");
@@ -353,13 +357,13 @@ const guardedOps = {
     }
     return { moved, failed: targets.length - moved };
   },
-  async killProcess({ pid, force, name }) {
+  async killProcess({ pid, force, name }: OpMap["killProcess"]["args"]) {
     if (!Number.isInteger(pid)) throw new Error("Invalid process id.");
     const label = String(name ?? "").slice(0, 80);
     if (!await askConfirm(`${force ? "Force quit" : "Quit"} ${label || "process"} (PID ${pid})?`, force ? "Unsaved work in this process will be lost." : "The process is asked to close. Unsaved work may be lost.", force ? "Force quit" : "Quit")) return { cancelled: true };
     return ops.killProcess({ pid, force: Boolean(force) });
   },
-  async openItem({ path: value }) {
+  async openItem({ path: value }: OpMap["openItem"]["args"]) {
     const target = ops.absPath(value);
     if (executableExtensions.has(path.extname(target).toLowerCase()) &&
         !await askConfirm(`Run ${path.basename(target)}?`, "Only open programs you trust.", "Open")) return { cancelled: true };
@@ -367,12 +371,13 @@ const guardedOps = {
     if (error) throw new Error(error);
     return { opened: true };
   },
-  async revealItem({ path: value }) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
+  async revealItem({ path: value }: OpMap["revealItem"]["args"]) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
   async chooseFolder() {
-    const result = await dialog.showOpenDialog(localWindow, { properties: ["openDirectory", "createDirectory"] });
-    return { path: result.canceled ? null : result.filePaths[0] };
+    const options: Electron.OpenDialogOptions = { properties: ["openDirectory", "createDirectory"] };
+    const result = await (localWindow ? dialog.showOpenDialog(localWindow, options) : dialog.showOpenDialog(options));
+    return { path: result.canceled ? null : result.filePaths[0] ?? null };
   },
-  async removeStartup({ id }) {
+  async removeStartup({ id }: OpMap["removeStartup"]["args"]) {
     if (typeof id !== "string" || id.length > 4096) throw new Error("Invalid startup item.");
     const registry = process.platform === "win32";
     const label = registry ? id.split("\0")[1] : path.basename(id);
@@ -388,7 +393,7 @@ const guardedOps = {
   }
 };
 
-ipcMain.handle("pulseops:op", async (event, name, args) => {
+ipcMain.handle("pulseops:op", async (event, name: unknown, args: unknown) => {
   if (!isLocalFrame(event)) throw new Error("System tools are unavailable.");
   if (typeof name !== "string" || (args !== undefined && (typeof args !== "object" || args === null))) throw new Error("Invalid request.");
   const handler = Object.hasOwn(guardedOps, name) ? guardedOps[name] : Object.hasOwn(readOnlyOps, name) ? readOnlyOps[name] : null;
@@ -406,17 +411,17 @@ function showConnectionSettings() {
 }
 
 function setApplicationMenu() {
-  const fileMenu = [
+  const fileMenu: MenuItemConstructorOptions[] = [
     { label: "Monitor this computer", accelerator: "CmdOrCtrl+Shift+L", click: () => { void startLocalMode(); } },
     { label: "Change PulseOps server…", accelerator: "CmdOrCtrl+Shift+S", click: showConnectionSettings },
     { type: "separator" },
     { role: process.platform === "darwin" ? "close" : "quit" }
   ];
-  const applicationMenu = {
+  const applicationMenu: MenuItemConstructorOptions = {
     label: app.name,
     submenu: [{ role: "about" }, { type: "separator" }, { role: "quit" }]
   };
-  const viewMenu = [
+  const viewMenu: MenuItemConstructorOptions[] = [
     { role: "reload" },
     { role: "togglefullscreen" }
   ];
