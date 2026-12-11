@@ -76,3 +76,9 @@ interface OpMap {
   netUsage: { args: Record<string, never>; result: { supported: boolean; note: string; rows: NetUsageRow[] } };
   services: { args: Record<string, never>; result: { kind: string; supported: boolean; rows: ServiceRow[] } };
 }
+
+interface FoundFile { path: string; bytes: number; mtime: number }
+interface OpMap {
+  largeFiles: { args: { root: string }; result: { files: FoundFile[]; partial: boolean; scanned: number } };
+  duplicates: { args: { root: string; minBytes: number }; result: { groups: { bytes: number; files: { path: string; mtime: number }[] }[]; reclaimable: number; partial: boolean; scanned: number } };
+}

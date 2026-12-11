@@ -31,6 +31,10 @@ Safety model: every operation is an allowlisted IPC call accepted only from the 
 - **Traffic by app:** bytes received and sent in the last second per app (macOS, from `nettop`). Windows and Linux do not expose this without a privileged helper, so the panel says so.
 - **Services:** read-only list of launchd jobs, Windows services, or systemd units.
 
+### Storage analyzer
+
+The Storage tab inspects any folder as a list or a treemap (click a folder tile to drill in), finds the largest files, and finds duplicate files by content (size, then a hash of the first 64 KB, then a full SHA-256). Scans stop after about 25 seconds and say so. They skip symlinks, `.git`, `node_modules`, app bundles, photo libraries, and the macOS `~/Library` folder, and refuse system folders. Removal always goes through the confirmation dialog and the Trash, and the page refuses to select every copy in a duplicate group.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.
