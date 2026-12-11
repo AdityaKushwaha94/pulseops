@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("pulseOpsDesktop", Object.freeze({
   startLocal: () => ipcRenderer.invoke("pulseops:start-local"),
   getLocalState: () => ipcRenderer.invoke("pulseops:local-state"),
   setThresholds: (value) => ipcRenderer.invoke("pulseops:set-thresholds", value),
+  op: (name, args) => ipcRenderer.invoke("pulseops:op", name, args),
   showConnect: () => ipcRenderer.invoke("pulseops:show-connect"),
   onSample: (callback) => {
     if (typeof callback !== "function") return;
