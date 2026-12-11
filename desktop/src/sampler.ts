@@ -142,16 +142,20 @@ export function createSampler({ thresholds = defaultThresholds, onSample, onAler
     const nowMs = Date.now();
     let netIn = 0;
     let netOut = 0;
+    let netInBytes = 0;
+    let netOutBytes = 0;
     if (net && lastNet && nowMs > lastNet.t) {
       const seconds = (nowMs - lastNet.t) / 1000;
-      netIn = Math.max(0, (net.rx - lastNet.rx) / seconds);
-      netOut = Math.max(0, (net.tx - lastNet.tx) / seconds);
+      netInBytes = Math.max(0, net.rx - lastNet.rx);
+      netOutBytes = Math.max(0, net.tx - lastNet.tx);
+      netIn = netInBytes / seconds;
+      netOut = netOutBytes / seconds;
     }
     if (net) lastNet = { ...net, t: nowMs };
     let disk = history.at(-1)?.disk ?? 0;
     try { disk = await diskPercent(); } catch { /* keep previous reading */ }
 
-    const point: SamplePoint = { t: Date.now(), netIn: Math.round(netIn), netOut: Math.round(netOut), cores, ...(info.parts ? { mem: info.parts } : {}), cpu: round(cpu), memory: round(memory), disk: round(disk), load: Math.round((os.loadavg()[0] ?? 0) * 100) / 100 };
+    const point: SamplePoint = { t: Date.now(), netIn: Math.round(netIn), netOut: Math.round(netOut), netInBytes, netOutBytes, cores, ...(info.parts ? { mem: info.parts } : {}), cpu: round(cpu), memory: round(memory), disk: round(disk), load: Math.round((os.loadavg()[0] ?? 0) * 100) / 100 };
     history.push(point);
     if (history.length > HISTORY_LIMIT) history.shift();
 

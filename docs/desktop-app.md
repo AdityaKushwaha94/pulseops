@@ -63,6 +63,12 @@ The Overview picks the app using the most CPU and memory combined, and shows its
 - **Usually X% at this hour** appears on the CPU, memory and disk cards once there are at least 60 saved samples for the current hour of the day from earlier days.
 - **Keep an eye on** appears when an app's memory has grown steadily (at least 500 MB, 300 MB per hour, a straight-line fit of 0.8 or better) over 20+ minutes. A one-off jump that then flattens is not flagged. You get one notification per app every 6 hours.
 
+### Data used and speed
+
+The Network page shows download and upload speed right now, data used today, over 7 days, over 30 days and overall with a 14-day chart, data used by app (macOS), and an internet speed test. Totals come from the network adapters' byte counters and are saved in `history.db` per day, so they survive restarts, but only count while PulseOps is running. Per-app totals come from `nettop` once a minute and can be lower than the overall total.
+
+The speed test runs only when you click it and confirm. It talks to Cloudflare's public speed server (`speed.cloudflare.com`), measures each direction for about 8 seconds, and uses up to roughly 50 MB (less on slow connections). Nothing about you or the computer is sent.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

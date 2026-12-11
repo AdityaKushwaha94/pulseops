@@ -10,6 +10,8 @@ export function openStore(file: string) {
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS samples (t INTEGER PRIMARY KEY, cpu REAL NOT NULL, memory REAL NOT NULL, disk REAL NOT NULL, load REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS net_daily (day TEXT PRIMARY KEY, rx INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS net_app_daily (day TEXT NOT NULL, app TEXT NOT NULL, rx INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, app));
     CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL);
   `);
   const columns = (db.prepare("PRAGMA table_info(samples)").all() as unknown as { name: string }[]).map((c) => c.name);
@@ -63,8 +65,27 @@ export function openStore(file: string) {
       const n = Number(row.n);
       return { ready: n >= 60 && row.cpu !== null, cpu: Math.round(Number(row.cpu ?? 0)), memory: Math.round(Number(row.memory ?? 0)), disk: Math.round(Number(row.disk ?? 0)), samples: n };
     },
+    addUsage(day: string, rx: number, tx: number): void {
+      db.prepare("INSERT INTO net_daily (day, rx, tx) VALUES (?1, ?2, ?3) ON CONFLICT(day) DO UPDATE SET rx = rx + ?2, tx = tx + ?3").run(day, Math.round(rx), Math.round(tx));
+    },
+    usageDays(limit: number): { days: UsageDay[]; since: string } {
+      const days = db.prepare("SELECT day, rx, tx FROM net_daily ORDER BY day DESC LIMIT ?").all(limit) as unknown as UsageDay[];
+      const first = db.prepare("SELECT MIN(day) AS d FROM net_daily").get() as unknown as { d: string | null };
+      return { days: days.map((d) => ({ day: d.day, rx: Number(d.rx), tx: Number(d.tx) })).reverse(), since: first.d ?? "" };
+    },
+    addAppUsage(day: string, rows: AppUsageRow[]): void {
+      const stmt = db.prepare("INSERT INTO net_app_daily (day, app, rx, tx) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(day, app) DO UPDATE SET rx = rx + ?3, tx = tx + ?4");
+      for (const r of rows) if (r.rx > 0 || r.tx > 0) stmt.run(day, r.name.slice(0, 120), Math.round(r.rx), Math.round(r.tx));
+    },
+    appUsage(sinceDay: string): AppUsageRow[] {
+      const rows = db.prepare("SELECT app AS name, SUM(rx) AS rx, SUM(tx) AS tx FROM net_app_daily WHERE day >= ? GROUP BY app ORDER BY SUM(rx) + SUM(tx) DESC LIMIT 40").all(sinceDay) as unknown as AppUsageRow[];
+      return rows.map((r) => ({ name: r.name, rx: Number(r.rx), tx: Number(r.tx) }));
+    },
     prune(): void {
       db.prepare("DELETE FROM samples WHERE t < ?").run(Date.now() - RETENTION_MS);
+      const cutoff = new Date(Date.now() - 400 * 86400000).toLocaleDateString("en-CA");
+      db.prepare("DELETE FROM net_daily WHERE day < ?").run(cutoff);
+      db.prepare("DELETE FROM net_app_daily WHERE day < ?").run(cutoff);
     },
     close(): void { db.close(); }
   };

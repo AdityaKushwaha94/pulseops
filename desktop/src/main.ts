@@ -7,6 +7,7 @@ import * as health from "./health";
 import { checkForUpdates } from "./updater";
 import { buildFacts, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
 import { diagnose } from "./diagnose";
+import { runSpeedTest } from "./speedtest";
 import { createLeakWatcher } from "./leaks";
 import { execFile } from "node:child_process";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
@@ -43,6 +44,8 @@ let store: Store | undefined;
 let tray: ReturnType<typeof createTray> | undefined;
 let pruneTimer: NodeJS.Timeout | undefined;
 let leakTimer: NodeJS.Timeout | undefined;
+let usageTimer: NodeJS.Timeout | undefined;
+let usagePending = { rx: 0, tx: 0 };
 let leaks: ReturnType<typeof createLeakWatcher> | undefined;
 let connectionMessage = "";
 
@@ -260,6 +263,7 @@ function stopLocalMode(): void {
   sampler = undefined;
   clearInterval(pruneTimer);
   clearInterval(leakTimer);
+  clearInterval(usageTimer);
   leaks = undefined;
   tray?.destroy();
   tray = undefined;
@@ -289,11 +293,37 @@ async function startLocalMode(): Promise<void> {
     void sampleApps();
     leakTimer = setInterval(() => void sampleApps(), 60_000);
     leakTimer.unref();
+    const today = (): string => new Date().toLocaleDateString("en-CA");
+    const lastApp = new Map<string, { rx: number; tx: number }>();
+    const flushUsage = async (): Promise<void> => {
+      try {
+        if (usagePending.rx || usagePending.tx) { store?.addUsage(today(), usagePending.rx, usagePending.tx); usagePending = { rx: 0, tx: 0 }; }
+        const rows = await apps.netCumulative();
+        if (!rows.length) return;
+        const delta = new Map<string, AppUsageRow>();
+        for (const row of rows) {
+          const before = lastApp.get(row.key);
+          lastApp.set(row.key, { rx: row.rx, tx: row.tx });
+          if (!before) continue;
+          const rx = row.rx >= before.rx ? row.rx - before.rx : row.rx;
+          const tx = row.tx >= before.tx ? row.tx - before.tx : row.tx;
+          const entry = delta.get(row.name) ?? { name: row.name, rx: 0, tx: 0 };
+          entry.rx += rx; entry.tx += tx;
+          delta.set(row.name, entry);
+        }
+        store?.addAppUsage(today(), [...delta.values()]);
+        for (const key of [...lastApp.keys()]) if (!rows.some((r) => r.key === key)) lastApp.delete(key);
+      } catch { /* try again next time */ }
+    };
+    usageTimer = setInterval(() => void flushUsage(), 60_000);
+    usageTimer.unref();
     tray = createTray({ onOpen: () => { createLocalWindow(); }, onQuit: () => app.quit() });
     sampler = createSampler({
       thresholds: await readThresholds(),
       onSample: (point, alerts) => {
         try { store?.addSample(point); } catch { /* history is best effort */ }
+        usagePending.rx += point.netInBytes ?? 0;
+        usagePending.tx += point.netOutBytes ?? 0;
         engine.evaluate(point);
         tray?.update(point);
         if (localWindow && !localWindow.isDestroyed()) localWindow.webContents.send("pulseops:sample", { point, alerts });
@@ -447,6 +477,21 @@ const readOnlyOps: Record<string, Handler> = {
     }
     return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: "" };
   },
+  dataUsage: () => {
+    const base = store ? store.usageDays(400) : { days: [], since: "" };
+    const day = new Date().toLocaleDateString("en-CA");
+    const days = base.days.slice();
+    const last = days.at(-1);
+    if (last && last.day === day) days[days.length - 1] = { day, rx: last.rx + usagePending.rx, tx: last.tx + usagePending.tx };
+    else if (usagePending.rx || usagePending.tx) days.push({ day, rx: usagePending.rx, tx: usagePending.tx });
+    return { days, since: base.since || (days[0]?.day ?? "") };
+  },
+  appUsage: ({ days }: OpMap["appUsage"]["args"]): OpMap["appUsage"]["result"] => {
+    if (process.platform !== "darwin") return { supported: false, note: "Per-app data totals are available on macOS. Windows and Linux do not expose them without a privileged helper.", rows: [] };
+    const span = Math.min(Math.max(Math.floor(Number(days)) || 1, 1), 400);
+    const since = new Date(Date.now() - (span - 1) * 86400000).toLocaleDateString("en-CA");
+    return { supported: true, note: "Counted while PulseOps runs. This can be lower than the total above, because system services, virtual machines and short-lived apps are not always attributed to an app.", rows: store?.appUsage(since) ?? [] };
+  },
   watchlist: () => leaks?.suspects() ?? [],
   baseline: () => (store ? store.baseline() : { ready: false, cpu: 0, memory: 0, disk: 0, samples: 0 }),
   diagnose: async (): Promise<OpMap["diagnose"]["result"]> => {
@@ -516,6 +561,11 @@ const guardedOps: Record<string, Handler> = {
     await shell.openExternal(link);
     audit("settings.open", String(id));
     return { opened: true };
+  },
+  async speedTest() {
+    if (!await askConfirm("Run an internet speed test?", "PulseOps will download and upload for about 8 seconds each (up to roughly 50 MB, less on a slow connection) with Cloudflare's public speed server (speed.cloudflare.com). Nothing about you or this computer is sent. Skip it on a metered connection.", "Run test")) return { cancelled: true };
+    audit("speedtest", "Cloudflare");
+    return runSpeedTest();
   },
   async openAppSettings() {
     await shell.openExternal(process.platform === "win32" ? "ms-settings:appsfeatures" : "x-apple.systempreferences:com.apple.preference.general");
