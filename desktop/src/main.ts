@@ -4,6 +4,7 @@ import * as ops from "./ops";
 import * as apps from "./apps";
 import * as scan from "./scan";
 import * as health from "./health";
+import { checkForUpdates } from "./updater";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -537,10 +538,15 @@ function setApplicationMenu() {
   ];
   if (!app.isPackaged) viewMenu.push({ role: "toggleDevTools" });
 
+  const helpMenu: MenuItemConstructorOptions[] = [
+    { label: "Check for updates…", click: () => { void checkForUpdates(BrowserWindow.getFocusedWindow() ?? undefined); } }
+  ];
+
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === "darwin" ? [applicationMenu] : []),
     { label: "File", submenu: fileMenu },
-    { label: "View", submenu: viewMenu }
+    { label: "View", submenu: viewMenu },
+    { label: "Help", submenu: helpMenu }
   ]));
 }
 

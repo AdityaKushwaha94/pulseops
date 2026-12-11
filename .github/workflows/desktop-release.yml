@@ -50,8 +50,19 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - name: Build installer
-        run: npm run desktop:dist -- --${{ matrix.platform }}
+      - name: Build installer (signed when certificates are configured)
+        shell: bash
+        env:
+          CSC_LINK: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_LINK || matrix.platform == 'win' && secrets.WIN_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || matrix.platform == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          EXTRA=""
+          if [ "${{ matrix.platform }}" = "mac" ] && [ -n "$APPLE_ID" ] && [ -n "$CSC_LINK" ]; then EXTRA="-c.mac.notarize=true"; fi
+          if [ -z "$CSC_LINK" ]; then echo "No signing certificate configured for ${{ matrix.platform }}; building an unsigned installer."; fi
+          npm run desktop:dist -- --${{ matrix.platform }} $EXTRA
       - uses: actions/upload-artifact@v4
         with:
           name: pulseops-${{ matrix.platform }}

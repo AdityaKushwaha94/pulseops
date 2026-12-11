@@ -66,4 +66,4 @@ Remote connections require HTTPS. HTTP is accepted only for `localhost`, `127.0.
 
 Update `desktop/package.json`'s version and push a tag named `desktop-v<version>` to build platform installers and publish them with a SHA-256 manifest. The release workflow validates the tag, audits production dependencies, builds on native Windows, macOS, and Linux runners, and fails if any platform upload has no artifacts.
 
-GitHub release automation builds unsigned installers. Code signing, macOS notarization, automatic updates, and application-store distribution are not configured. Provide and protect platform signing credentials before distributing a signed release. Until signing and notarization are configured, users may see operating-system warnings when installing the app.
+Release builds are signed and notarized when the secrets in [docs/desktop-signing.md](desktop-signing.md) exist, and unsigned otherwise. Until then users may see operating-system warnings when installing the app. Help, Check for updates… compares the running version with the newest GitHub release and opens its page; nothing installs automatically.
