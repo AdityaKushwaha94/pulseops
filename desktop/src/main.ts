@@ -5,6 +5,7 @@ import * as apps from "./apps";
 import * as scan from "./scan";
 import * as health from "./health";
 import { checkForUpdates } from "./updater";
+import { buildFacts, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -402,6 +403,23 @@ const readOnlyOps: Record<string, Handler> = {
   auditLog: () => store?.auditLog() ?? [],
   largeFiles: scan.largeFiles,
   duplicates: scan.duplicates,
+  insights: async ({ model }: OpMap["insights"]["args"]): Promise<OpMap["insights"]["result"]> => {
+    if (!sampler) throw new Error("Local monitoring is unavailable.");
+    const snapshot = sampler.snapshot();
+    const [processes, report, models] = await Promise.all([ops.processes(), health.healthReport(), localModels()]);
+    const input: InsightInput = { host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks };
+    const { facts } = buildFacts(input);
+    if (model && models.includes(String(model))) {
+      try {
+        const text = await summarizeWithModel(String(model), facts);
+        audit("insights.model", `${model}`);
+        return { source: "model", model: String(model), text, facts, models, note: "" };
+      } catch (error) {
+        return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: `The local model failed (${error instanceof Error ? error.message : "unknown error"}). Showing the built-in summary.` };
+      }
+    }
+    return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: "" };
+  },
   health: () => health.healthReport(),
   checkUpdates: () => health.checkUpdates(),
   apps: () => apps.listApps(),
@@ -435,8 +453,8 @@ const guardedOps: Record<string, Handler> = {
   async killProcess({ pid, force, name }: OpMap["killProcess"]["args"]) {
     if (!Number.isInteger(pid)) throw new Error("Invalid process id.");
     const label = String(name ?? "").slice(0, 80);
-    if (!await askConfirm(`${force ? "Force quit" : "Quit"} ${label || "process"} (PID ${pid})?`, force ? "Unsaved work in this process will be lost." : "The process is asked to close. Unsaved work may be lost.", force ? "Force quit" : "Quit")) return { cancelled: true };
-    audit(force ? "process.force-quit" : "process.quit", `${label} (PID ${pid})`);
+    if (!await askConfirm(`${force ? "Force close" : "Close"} ${label || "this program"}?`, force ? "Unsaved work in it will be lost." : "It is asked to close. Unsaved work may be lost.", force ? "Force close" : "Close")) return { cancelled: true };
+    audit(force ? "process.force-close" : "process.close", `${label} (PID ${pid})`);
     return ops.killProcess({ pid, force: Boolean(force) });
   },
   async openItem({ path: value }: OpMap["openItem"]["args"]) {

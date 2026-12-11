@@ -9,7 +9,8 @@ interface Connection { pid: number; process: string; local: string; remote: stri
 interface StartupItem { id: string; name: string; scope: string; kind: string; removable: boolean; path?: string; detail?: string }
 interface HostInfo { platform: string; sep: string; dirs: { home: string; desktop: string; documents: string; downloads: string } }
 interface Thresholds { cpu: number; memory: number; disk: number }
-interface SamplePoint { t: number; cpu: number; memory: number; disk: number; load: number }
+interface MemoryParts { app: number; wired: number; compressed: number; cached: number; free: number }
+interface SamplePoint { t: number; cpu: number; memory: number; disk: number; load: number; netIn?: number; netOut?: number; cores?: number[]; mem?: MemoryParts }
 interface AlertRecord { id: number; metric: "cpu" | "memory" | "disk"; threshold: number; peak: number; openedAt: number; resolvedAt: number | null }
 interface LocalSnapshot {
   host: { name: string; platform: string; arch: string; cpus: number; memoryBytes: number; uptime: number };
@@ -88,4 +89,8 @@ interface OpMap {
   health: { args: Record<string, never>; result: { platform: string; checks: HealthCheck[] } };
   checkUpdates: { args: Record<string, never>; result: { supported: boolean; updates: string[]; note: string } };
   openSecuritySettings: { args: { id: string }; result: { opened: true } };
+}
+
+interface OpMap {
+  insights: { args: { model?: string | null }; result: { source: "rules" | "model"; model: string; text: string; facts: string; models: string[]; note: string } };
 }

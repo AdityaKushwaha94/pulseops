@@ -43,6 +43,16 @@ A read-only tab of checks the OS exposes to a normal user: firewall, disk encryp
 
 A sidebar groups the sections into Monitor, Manage and Protect. `Cmd/Ctrl+K` opens a command palette to jump anywhere or run a command, and `Cmd/Ctrl+1` to `9` switch sections. The Overview chart has axes and a hover crosshair. Light, dark and automatic themes are supported, and macOS uses an inset title bar. Memory use follows Activity Monitor's definition on macOS and `MemAvailable` on Linux, so cached memory is not counted as used.
 
+### Summary (on-device AI)
+
+The Overview has a **Summary** card. By default it uses a built-in analyzer (no AI model, instant). If [Ollama](https://ollama.com) is running on this computer, its local models appear in the dropdown and the summary is written by the model you pick.
+
+Privacy: the model is reached only at `127.0.0.1:11434`. Models served from Ollama's cloud (names containing `cloud`, or entries with a remote host) are never offered, because they would send data off the computer. The model receives only aggregated numbers and app names: averages and peaks, alert limits, the top apps by CPU and memory, and failing health checks. It never receives file names, paths, user names or process arguments. **What was analyzed** under the summary shows the exact text that was sent.
+
+### Graphs
+
+The Overview shows usage over time (live or 1 hour to 7 days from saved history), internet speed (download and upload, also saved), per-core CPU, a memory breakdown (apps, system, squeezed, cached files, free), a disk ring, the busiest apps by CPU, and the apps using the most memory. Internet speed uses the network adapters' byte counters, so it needs no special permissions.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.
