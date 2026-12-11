@@ -81,12 +81,27 @@ function table<R>(columns: Column<R>[], rows: R[], options: TableOptions<R> = {}
   return h("div", { class: "scroll" }, h("table", { class: "data" }, h("thead", {}, head), h("tbody", {}, ...body)));
 }
 
+function filterableTable<R>(columns: Column<R>[], rows: R[], placeholder: string, options: TableOptions<R> = {}): HTMLElement {
+  const box = h("input", { class: "grow", type: "search", placeholder, maxLength: 80, "aria-label": placeholder });
+  const count = h("span", { class: "muted" });
+  const body = h("div");
+  const draw = (): void => {
+    const needle = box.value.trim().toLowerCase();
+    const shown = needle ? rows.filter((row) => Object.values(row as Record<string, unknown>).some((v) => String(v ?? "").toLowerCase().includes(needle))) : rows;
+    count.textContent = needle ? `${shown.length} of ${rows.length}` : `${rows.length}`;
+    body.replaceChildren(table(columns, shown.slice(0, 600), { ...options, empty: needle ? "Nothing matches the filter." : options.empty }));
+  };
+  box.addEventListener("input", draw);
+  draw();
+  return h("div", {}, h("div", { class: "toolbar" }, box, count), body);
+}
+
 const panel = (title: string, subtitle: string | null, ...content: Child[]): HTMLElement =>
   h("section", { class: "panel" }, h("div", { class: "panel-head" }, h("div", {}, h("h2", {}, title), subtitle ? h("p", {}, subtitle) : null)), ...content);
 
 /* ---------- Files ---------- */
-interface FilesState { data: DirListing | null; cwd: string; selected: Set<string>; host: HostInfo; results: { path: string; dir: boolean }[] | null }
-const files: FilesState = { data: null, cwd: "", selected: new Set(), host: null as unknown as HostInfo, results: null };
+interface FilesState { filter: string; data: DirListing | null; cwd: string; selected: Set<string>; host: HostInfo; results: { path: string; dir: boolean }[] | null }
+const files: FilesState = { filter: "", data: null, cwd: "", selected: new Set(), host: null as unknown as HostInfo, results: null };
 const trashName = (): string => (files.host.platform === "win32" ? "Recycle Bin" : "Trash");
 
 async function filesLoad(dir: string): Promise<void> {
@@ -95,6 +110,9 @@ async function filesLoad(dir: string): Promise<void> {
     files.cwd = files.data.path;
     files.selected.clear();
     files.results = null;
+    files.filter = "";
+    const box = document.querySelector<HTMLInputElement>("#file-filter");
+    if (box) box.value = "";
     filesRender();
   } catch { /* toast shown */ }
 }
@@ -127,16 +145,25 @@ function filesRender(): void {
   const root = $("#tab-files");
   const d = files.data;
   if (!d) return;
+  const needle = files.filter.trim().toLowerCase();
   const rows: FileRow[] = files.results
     ? files.results.map((r) => ({ name: r.path, dir: r.dir, path: r.path }))
-    : d.entries.slice().sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    : d.entries.filter((e) => !needle || e.name.toLowerCase().includes(needle)).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
   const key = (row: FileRow): string => (files.results ? row.path ?? row.name : row.name);
   const fullPath = (row: FileRow): string => (files.results ? row.path ?? row.name : joinPath(files.cwd, row.name));
   const one = (): boolean => selectedPaths().length === 1;
   const shortcuts = Object.entries({ Home: files.host.dirs.home, Desktop: files.host.dirs.desktop, Documents: files.host.dirs.documents, Downloads: files.host.dirs.downloads });
-  const searchInput = h("input", { class: "grow", type: "search", placeholder: `Search inside ${files.cwd}`, maxLength: 100 });
+  const existingBox = document.querySelector<HTMLInputElement>("#file-filter");
+  const searchInput = existingBox ?? h("input", { id: "file-filter", class: "grow", type: "search", maxLength: 100, "aria-label": "Filter or search files", oninput: (e: Event) => {
+    files.filter = (e.target as HTMLInputElement).value;
+    if (files.results && !files.filter.trim()) { void filesLoad(files.cwd); return; }
+    if (!files.results) filesRender();
+  } });
+  searchInput.placeholder = "Type to filter this folder · press Enter to search subfolders";
+  const refocus = document.activeElement === searchInput;
   const runSearch = async (): Promise<void> => {
     if (!searchInput.value.trim()) { await filesLoad(files.cwd); return; }
+    files.filter = searchInput.value;
     toast("Searching…");
     try {
       const found = await call("search", { root: files.cwd, query: searchInput.value });
@@ -159,15 +186,16 @@ function filesRender(): void {
       h("button", { class: "ghost small", disabled: !d.parent, onclick: () => { if (d.parent) void filesLoad(d.parent); } }, "↑ Up"),
       h("button", { class: "ghost small", onclick: () => void filesLoad(files.cwd) }, "↻ Refresh")),
     h("div", { class: "crumbs" }, files.results ? `${files.results.length} results in ${files.cwd}` : d.path),
-    h("div", { class: "toolbar" }, searchInput, h("button", { class: "ghost small", onclick: () => void runSearch() }, "Search"),
+    h("div", { class: "toolbar" }, searchInput, h("button", { class: "ghost small", onclick: () => void runSearch() }, "Search subfolders"),
       h("button", { class: "ghost small", onclick: guard(async () => { const name = await ask("New folder name"); if (name) { await call("makeFolder", { folder: files.cwd, name }); await filesLoad(files.cwd); } }) }, "New folder"),
       h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { const p = selectedPaths()[0] ?? ""; const name = await ask("Rename to", p.split(files.host.sep).pop() ?? ""); if (name) { await call("renameItem", { source: p, name }); await filesLoad(files.cwd); } }) }, "Rename"),
       h("button", { class: "ghost small", disabled: !one(), onclick: guard(async () => { await call("revealItem", { path: selectedPaths()[0] ?? "" }); }) }, "Show in folder"),
       h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("copy") }, "Copy to…"),
       h("button", { class: "ghost small", disabled: !selectedPaths().length, onclick: () => void transfer("move") }, "Move to…"),
       h("button", { class: "ghost small danger", disabled: !selectedPaths().length, onclick: guard(async () => { const r = await call("trash", { paths: selectedPaths() }); if (r.moved) toast(`Moved ${r.moved} to the ${trashName()}.${r.failed ? ` ${r.failed} failed.` : ""}`); await filesLoad(files.cwd); }) }, "Move to Trash")),
-    table(columns, rows, { isSelected: (r) => files.selected.has(key(r)), empty: "This folder is empty." }),
+    table(columns, rows, { isSelected: (r) => files.selected.has(key(r)), empty: needle && !files.results ? "Nothing in this folder matches. Press Enter to search subfolders." : "This folder is empty." }),
     d.truncated ? h("p", { class: "muted" }, "Showing the first 5,000 items.") : null));
+  if (refocus) { searchInput.focus(); searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length); }
 }
 
 /* ---------- Processes ---------- */
@@ -223,9 +251,9 @@ async function networkLoad(): Promise<void> {
     root.replaceChildren(
       panel("Network tools", "Check reachability and name resolution", h("div", { class: "toolbar" }, host, h("button", { class: "ghost small", onclick: () => void tool("ping") }, "Ping"), h("button", { class: "ghost small", onclick: () => void tool("lookup") }, "DNS lookup")), out),
       panel("Traffic by app", usage.note, usage.supported ? table<NetUsageRow>([{ key: "name", label: "App" }, { key: "pid", label: "PID", num: true }, { key: "inBytes", label: "Received", num: true, render: (u) => bytes(u.inBytes) + "/s" }, { key: "outBytes", label: "Sent", num: true, render: (u) => bytes(u.outBytes) + "/s" }], usage.rows.filter((u) => u.inBytes + u.outBytes > 0).slice(0, 25), { empty: "No traffic in the last second." }) : null),
-      panel("Interfaces", `${ifaces.length} addresses`, table<NetInterface>([{ key: "name", label: "Interface" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "MAC" }, { key: "internal", label: "Loopback", render: (r) => (r.internal ? "yes" : "") }], ifaces)),
-      panel("Listening ports", "Programs accepting connections on this computer", table(conn(false), listening, { empty: "No listening ports found." })),
-      panel("Active connections", `${established.length} established`, table(conn(true), established, { empty: "No active connections." })),
+      panel("Interfaces", `${ifaces.length} addresses`, filterableTable<NetInterface>([{ key: "name", label: "Interface" }, { key: "family", label: "Type" }, { key: "address", label: "Address" }, { key: "mac", label: "MAC" }, { key: "internal", label: "Loopback", render: (r) => (r.internal ? "yes" : "") }], ifaces, "Filter interfaces")),
+      panel("Listening ports", "Programs accepting connections on this computer", filterableTable(conn(false), listening, "Filter by app, PID or port", { empty: "No listening ports found." })),
+      panel("Active connections", `${established.length} established`, filterableTable(conn(true), established, "Filter by app, PID or address", { empty: "No active connections." })),
       h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => void networkLoad() }, "↻ Refresh")));
   } catch { /* toast shown */ }
 }
@@ -240,15 +268,107 @@ async function startupLoad(): Promise<void> {
     };
     const svc = await call("services", {}).catch(() => ({ kind: "services", supported: false, rows: [] as ServiceRow[] }));
     root.replaceChildren(panel("Startup items", "Programs that run when you sign in. Removing one is reversible on macOS and Linux (Trash).",
-      table<StartupItem>([{ key: "name", label: "Name" }, { key: "kind", label: "Type" }, { key: "scope", label: "Scope" },
-        { key: "act", label: "", render: (i) => (i.removable ? h("button", { class: "ghost small danger", onclick: remove(i) }, "Remove") : h("span", { class: "muted" }, "needs admin")) }], items, { empty: "No startup items found." })),
+      filterableTable<StartupItem>([{ key: "name", label: "Name" }, { key: "kind", label: "Type" }, { key: "scope", label: "Scope" },
+        { key: "act", label: "", render: (i) => (i.removable ? h("button", { class: "ghost small danger", onclick: remove(i) }, "Remove") : h("span", { class: "muted" }, "needs admin")) }], items, "Filter startup items", { empty: "No startup items found." })),
       panel(`Services (${svc.kind})`, svc.supported ? `${svc.rows.length} listed, read only` : "Not available on this system.",
-        svc.supported ? table<ServiceRow>([{ key: "name", label: "Name" }, { key: "state", label: "State" }, { key: "detail", label: "Details" }], svc.rows.slice().sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || a.name.localeCompare(b.name)).slice(0, 600)) : null));
+        svc.supported ? filterableTable<ServiceRow>([{ key: "name", label: "Name" }, { key: "state", label: "State" }, { key: "detail", label: "Details" }], svc.rows.slice().sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || a.name.localeCompare(b.name)), "Filter services, e.g. running") : null));
   } catch { /* toast shown */ }
 }
 
+/* ---------- Treemap ---------- */
+interface Tile extends SizeRow { x: number; y: number; w: number; h: number }
+
+function treemap(items: SizeRow[], width: number, height: number): Tile[] {
+  const total = items.reduce((sum, i) => sum + i.bytes, 0) || 1;
+  const nodes = items.filter((i) => i.bytes > 0).sort((a, b) => b.bytes - a.bytes).map((item) => ({ item, area: (item.bytes / total) * width * height }));
+  const out: Tile[] = [];
+  let x = 0, y = 0, w = width, h = height;
+  let row: typeof nodes = [];
+  const sum = (r: typeof nodes): number => r.reduce((s, n) => s + n.area, 0);
+  const worst = (r: typeof nodes, side: number): number => {
+    const s = sum(r);
+    const areas = r.map((n) => n.area);
+    return Math.max((side * side * Math.max(...areas)) / (s * s), (s * s) / (side * side * Math.min(...areas)));
+  };
+  const place = (r: typeof nodes): void => {
+    const s = sum(r);
+    if (w >= h) {
+      const cw = s / h;
+      let cy = y;
+      for (const n of r) { const ch = n.area / cw; out.push({ ...n.item, x, y: cy, w: cw, h: ch }); cy += ch; }
+      x += cw; w -= cw;
+    } else {
+      const rh = s / w;
+      let cx = x;
+      for (const n of r) { const cw = n.area / rh; out.push({ ...n.item, x: cx, y, w: cw, h: rh }); cx += cw; }
+      y += rh; h -= rh;
+    }
+  };
+  for (const n of nodes) {
+    const side = Math.min(w, h);
+    const next = [...row, n];
+    if (!row.length || worst(next, side) <= worst(row, side)) row = next;
+    else { place(row); row = [n]; }
+  }
+  if (row.length) place(row);
+  return out;
+}
+
 /* ---------- Storage ---------- */
-const storage: { targets: CleanupTarget[] | null; dir: string | null; data: { path: string; rows: SizeRow[] } | null; selected: Set<string> } = { targets: null, dir: null, data: null, selected: new Set() };
+interface FinderState { busy: boolean; kind: "large" | "dups"; large?: OpMap["largeFiles"]["result"]; dups?: OpMap["duplicates"]["result"]; picked: Set<string> }
+const storage: { targets: CleanupTarget[] | null; dir: string | null; data: { path: string; rows: SizeRow[] } | null; selected: Set<string>; view: "list" | "map"; root: string; minBytes: number; finder: FinderState | null } = { targets: null, dir: null, data: null, selected: new Set(), view: "list", root: "", minBytes: 10485760, finder: null };
+
+async function runFinder(kind: "large" | "dups"): Promise<void> {
+  const root = storage.root || files.host.dirs.downloads;
+  storage.finder = { busy: true, kind, picked: new Set() };
+  storageRender();
+  try {
+    if (kind === "large") storage.finder = { busy: false, kind, large: await call("largeFiles", { root, minBytes: storage.minBytes }), picked: new Set() };
+    else storage.finder = { busy: false, kind, dups: await call("duplicates", { root, minBytes: storage.minBytes }), picked: new Set() };
+  } catch { storage.finder = null; }
+  storageRender();
+}
+
+function finderSections(): HTMLElement[] {
+  const dirs = files.host.dirs;
+  const root = storage.root || dirs.downloads;
+  const rootSelect = h("select", { onchange: (e: Event) => { storage.root = (e.target as HTMLSelectElement).value; } },
+    ...[["Downloads", dirs.downloads], ["Documents", dirs.documents], ["Desktop", dirs.desktop], ["Home folder", dirs.home]].map(([label, value]) => h("option", { value: value ?? "", selected: value === root }, label ?? "")));
+  const sizeSelect = h("select", { onchange: (e: Event) => { storage.minBytes = Number((e.target as HTMLSelectElement).value); } },
+    ...[["Larger than 1 MB", 1048576], ["Larger than 10 MB", 10485760], ["Larger than 100 MB", 104857600]].map(([label, value]) => h("option", { value: String(value), selected: value === storage.minBytes }, String(label))));
+  const finder = storage.finder;
+  const out: HTMLElement[] = [panel("Find large files and duplicates", "Scans the chosen folder (up to about 25 seconds). Duplicates are matched by content, not by name.",
+    h("div", { class: "toolbar" }, rootSelect, sizeSelect,
+      h("button", { class: "ghost small", disabled: Boolean(finder?.busy), onclick: () => void runFinder("large") }, "Find large files"),
+      h("button", { class: "ghost small", disabled: Boolean(finder?.busy), onclick: () => void runFinder("dups") }, "Find duplicates")),
+    finder?.busy ? h("p", { class: "muted" }, "Scanning…") : null)];
+  if (!finder || finder.busy) return out;
+  const trashPicked = (): void => {
+    const paths = [...finder.picked];
+    if (finder.kind === "dups" && finder.dups) {
+      const emptied = finder.dups.groups.some((g) => g.files.every((f) => finder.picked.has(f.path)));
+      if (emptied) { toast("Keep at least one copy in every group."); return; }
+    }
+    call("trash", { paths }).then((r) => { if (r.moved) toast(`Moved ${r.moved} to the ${trashName()}.`); storage.targets = null; void runFinder(finder.kind); }).catch(() => { /* toast shown */ });
+  };
+  const trashButton = (): HTMLElement => h("button", { class: "ghost small danger", disabled: !finder.picked.size, onclick: trashPicked }, finder.picked.size ? `Move ${finder.picked.size} to ${trashName()}` : `Move selected to ${trashName()}`);
+  const check = (p: string) => h("input", { type: "checkbox", checked: finder.picked.has(p), "aria-label": "Select", onchange: (e: Event) => { (e.target as HTMLInputElement).checked ? finder.picked.add(p) : finder.picked.delete(p); storageRender(); } });
+  if (finder.kind === "large" && finder.large) {
+    out.push(panel("Largest files", `${finder.large.scanned} files over ${bytes(storage.minBytes)} found${finder.large.partial ? " (scan stopped early)" : ""}`,
+      table<FoundFile>([{ key: "sel", label: "", render: (f) => check(f.path) }, { key: "path", label: "File" }, { key: "bytes", label: "Size", num: true, render: (f) => bytes(f.bytes) }, { key: "mtime", label: "Modified", render: (f) => new Date(f.mtime).toLocaleDateString() }], finder.large.files, { isSelected: (f) => finder.picked.has(f.path), empty: "No large files found." }),
+      h("div", { class: "toolbar" }, trashButton())));
+  }
+  if (finder.kind === "dups" && finder.dups) {
+    const d = finder.dups;
+    const rows: { path: string; mtime: number; bytes: number; head: string }[] = [];
+    for (const g of d.groups) g.files.forEach((f, i) => rows.push({ ...f, bytes: g.bytes, head: i === 0 ? `${g.files.length} identical copies, ${bytes(g.bytes)} each` : "" }));
+    const autoPick = (): void => { finder.picked.clear(); for (const g of d.groups) g.files.slice(1).forEach((f) => finder.picked.add(f.path)); storageRender(); };
+    out.push(panel("Duplicate files", `${d.groups.length} groups, ${bytes(d.reclaimable)} reclaimable${d.partial ? " (scan stopped early)" : ""}. The oldest copy is kept when you use Select extra copies.`,
+      h("div", { class: "toolbar" }, h("button", { class: "ghost small", disabled: !d.groups.length, onclick: autoPick }, "Select extra copies (keep oldest)"), trashButton()),
+      table<(typeof rows)[number]>([{ key: "sel", label: "", render: (f) => check(f.path) }, { key: "head", label: "Group", render: (f) => f.head }, { key: "path", label: "File" }, { key: "mtime", label: "Modified", render: (f) => new Date(f.mtime).toLocaleDateString() }], rows, { isSelected: (f) => finder.picked.has(f.path), empty: "No duplicates found." })));
+  }
+  return out;
+}
 
 async function storageLoad(): Promise<void> {
   const root = $("#tab-storage");
@@ -268,6 +388,19 @@ async function analyze(dir: string): Promise<void> {
   storageRender();
 }
 
+function treemapView(rows: SizeRow[], dir: string, child: (dir: string, name: string) => string): HTMLElement {
+  const tiles = treemap(rows.slice(0, 80), 1000, 420);
+  const wrap = h("div", { class: "treemap" });
+  tiles.forEach((tile, index) => {
+    const node = h("div", { class: `tile ${tile.dir ? "dir" : ""}`, title: `${tile.name}: ${bytes(tile.bytes)}${tile.dir ? " (click to open)" : ""}`,
+      style: `left:${(tile.x / 1000) * 100}%;top:${(tile.y / 420) * 100}%;width:${(tile.w / 1000) * 100}%;height:${(tile.h / 420) * 100}%;--shade:${(index % 5) * 6}%`,
+      onclick: () => { if (tile.dir) void analyze(child(dir, tile.name)); } });
+    if (tile.w > 60 && tile.h > 34) node.append(h("strong", {}, tile.name), h("span", {}, bytes(tile.bytes)));
+    wrap.append(node);
+  });
+  return wrap;
+}
+
 function storageRender(): void {
   const root = $("#tab-storage");
   const targets = storage.targets ?? [];
@@ -279,6 +412,7 @@ function storageRender(): void {
   const total = chosen.reduce((sum, r) => sum + r.bytes, 0);
   const sections: HTMLElement[] = [panel("Storage cleanup", `Find what is using space. Nothing is removed until you confirm, and removed items go to the ${trashName()}.`, cards,
     h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => { storage.targets = null; storage.data = null; storage.dir = null; void storageLoad(); } }, "↻ Re-measure"), h("button", { class: "ghost small", onclick: () => void analyze(files.host.dirs.home) }, "Inspect home folder")))];
+  sections.push(...finderSections());
   const dir = storage.dir;
   if (dir) {
     const columns: Column<SizeRow>[] = [
@@ -291,7 +425,8 @@ function storageRender(): void {
       call("trash", { paths: chosen.map((c) => child(dir, c.name)) }).then(async (r) => { if (r.moved) toast(`Freed about ${bytes(total)}.`); storage.targets = null; await analyze(dir); }).catch(() => { /* toast shown */ });
     };
     sections.push(panel(dir, storage.data ? "Largest first. Sizes for very large folders may be approximate." : "Measuring…",
-      storage.data ? table(columns, storage.data.rows, { isSelected: (r) => storage.selected.has(r.name), empty: "Empty." }) : null,
+      storage.data ? h("div", { class: "toolbar" }, h("div", { class: "ranges" }, h("button", { class: storage.view === "list" ? "active" : "", onclick: () => { storage.view = "list"; storageRender(); } }, "List"), h("button", { class: storage.view === "map" ? "active" : "", onclick: () => { storage.view = "map"; storageRender(); } }, "Map"))) : null,
+      storage.data ? (storage.view === "map" ? treemapView(storage.data.rows, dir, child) : table(columns, storage.data.rows, { isSelected: (r) => storage.selected.has(r.name), empty: "Empty." })) : null,
       h("div", { class: "toolbar" }, h("button", { class: "ghost small danger", disabled: !chosen.length, onclick: trashSelected }, chosen.length ? `Move ${chosen.length} to Trash (${bytes(total)})` : "Move selected to Trash"))));
   }
   root.replaceChildren(...sections);
@@ -331,9 +466,9 @@ async function automationLoad(): Promise<void> {
           { key: "on", label: "Status", render: (r) => (r.enabled ? "On" : "Off") },
           { key: "ctl", label: "", render: (r) => h("span", {}, h("button", { class: "ghost small", onclick: toggle(r) }, r.enabled ? "Turn off" : "Turn on"), " ", h("button", { class: "ghost small danger", onclick: remove(r) }, "Delete")) }
         ], rules, { empty: "No rules yet." })),
-      panel("Activity log", "Every change PulseOps made on your behalf, newest first", table<AuditEntry>([
+      panel("Activity log", "Every change PulseOps made on your behalf, newest first", filterableTable<AuditEntry>([
         { key: "t", label: "When", render: (e) => new Date(e.t).toLocaleString() }, { key: "action", label: "Action" }, { key: "detail", label: "Details" }
-      ], log, { empty: "Nothing yet." })));
+      ], log, "Filter activity", { empty: "Nothing yet." })));
   } catch { /* toast shown */ }
 }
 

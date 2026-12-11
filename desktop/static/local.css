@@ -92,3 +92,8 @@ dialog::backdrop{background:#0008}.dialog-actions{display:flex;justify-content:f
 .rule-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
 .rule-form label{display:grid;gap:4px;font-size:12px;font-weight:650;color:var(--muted)}
 .rule-form input,.rule-form select{height:38px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
+
+.treemap{position:relative;height:420px;border-radius:10px;overflow:hidden;background:var(--bg);border:1px solid var(--line)}
+.tile{position:absolute;box-sizing:border-box;padding:6px 8px;overflow:hidden;border:2px solid var(--panel);background:color-mix(in srgb,var(--green) calc(38% - var(--shade)),var(--panel));color:var(--ink);font-size:12px;display:flex;flex-direction:column;gap:2px}
+.tile.dir{cursor:pointer}.tile.dir:hover{filter:brightness(1.15)}
+.tile strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tile span{color:var(--muted)}

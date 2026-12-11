@@ -2,6 +2,7 @@ import os from "node:os";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import * as ops from "./ops";
 import * as apps from "./apps";
+import * as scan from "./scan";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -395,6 +396,8 @@ const readOnlyOps: Record<string, Handler> = {
   listRules: () => store?.rules() ?? [],
   deleteRule: ({ id }: OpMap["deleteRule"]["args"]) => { if (!store || !Number.isInteger(id)) throw new Error("Invalid rule."); store.deleteRule(id); audit("rule.delete", `rule ${id}`); return { deleted: true }; },
   auditLog: () => store?.auditLog() ?? [],
+  largeFiles: scan.largeFiles,
+  duplicates: scan.duplicates,
   apps: () => apps.listApps(),
   appDetails: ({ path: value }: OpMap["appDetails"]["args"]) => apps.appDetails(value),
   netUsage: () => apps.netUsage(),
