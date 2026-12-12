@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "desktop-v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,6 +20,7 @@ jobs:
           node-version: 26
           cache: npm
       - name: Verify release tag
+        if: startsWith(github.ref, 'refs/tags/')
         run: node scripts/check-desktop-release-tag.mjs
       - run: npm ci
       - name: Audit production dependencies
@@ -61,7 +63,9 @@ jobs:
         run: |
           EXTRA=""
           if [ "${{ matrix.platform }}" = "mac" ] && [ -n "$APPLE_ID" ] && [ -n "$CSC_LINK" ]; then EXTRA="-c.mac.notarize=true"; fi
-          if [ -z "$CSC_LINK" ]; then echo "No signing certificate configured for ${{ matrix.platform }}; building an unsigned installer."; fi
+          if [ "${{ matrix.platform }}" = "mac" ]; then EXTRA="$EXTRA --arm64 --x64"; fi
+          if [ "${{ matrix.platform }}" = "mac" ] && [ -z "$CSC_LINK" ]; then EXTRA="$EXTRA -c.mac.identity=- -c.mac.hardenedRuntime=false"; fi
+          if [ -z "$CSC_LINK" ]; then echo "No signing certificate configured for ${{ matrix.platform }}; building a free installer (macOS is ad-hoc signed, Windows is unsigned)."; fi
           npm run desktop:dist -- --${{ matrix.platform }} $EXTRA
       - uses: actions/upload-artifact@v4
         with:
@@ -73,6 +77,7 @@ jobs:
   publish:
     name: Publish desktop release
     needs: package
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
