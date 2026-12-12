@@ -96,7 +96,9 @@
         "AppImage",
         "deb"
       ],
-      "category": "Network"
+      "category": "Network",
+      "maintainer": "PulseOps <noreply@users.noreply.github.com>",
+      "synopsis": "Computer health and management"
     },
     "files": [
       "dist/**/*",
