@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "author": "PulseOps",
-  "description": "Secure desktop client for a PulseOps monitoring service",
-  "main": "dist/main.js"
+  "description": "Monitor and manage your Mac or Windows computer: health, apps, files, network, storage and battery",
+  "main": "dist/main.js",
+  "homepage": "https://github.com/AdityaKushwaha94/pulseops"
 }
