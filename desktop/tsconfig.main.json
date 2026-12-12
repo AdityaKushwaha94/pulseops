@@ -4,5 +4,5 @@
     "types": ["node"], "strict": true, "noUncheckedIndexedAccess": true, "esModuleInterop": true,
     "skipLibCheck": true, "rootDir": "src", "outDir": "dist", "sourceMap": false
   },
-  "files": ["src/ipc.d.ts", "src/main.ts", "src/ops.ts", "src/sampler.ts", "src/apps.ts", "src/speedtest.ts", "src/insights.ts", "src/report.ts", "src/prefs.ts", "src/battery.ts", "src/review.ts", "src/diagnose.ts", "src/leaks.ts", "src/version.ts", "src/updater.ts", "src/health.ts", "src/scan.ts", "src/store.ts", "src/rules.ts", "src/tray.ts", "src/preload.ts"]
+  "files": ["src/ipc.d.ts", "src/main.ts", "src/ops.ts", "src/sampler.ts", "src/apps.ts", "src/speedtest.ts", "src/insights.ts", "src/report.ts", "src/prefs.ts", "src/battery.ts", "src/review.ts", "src/diagnose.ts", "src/leaks.ts", "src/version.ts", "src/updater.ts", "src/health.ts", "src/scan.ts", "src/store.ts", "src/rules.ts", "src/tray.ts", "src/preload.ts", "src/preload-mini.ts"]
 }

@@ -135,3 +135,6 @@ interface BackgroundItem { label: string; path: string; program: string; scope: 
 interface OpMap {
   securityReview: { args: Record<string, never>; result: { ports: OpenPort[]; portsNote: string; background: BackgroundItem[]; scanned: number; backgroundSupported: boolean } };
 }
+
+interface MiniData { cpu: number; memory: number; disk: number; netIn: number; netOut: number; battery: { percent: number; state: string } | null; apps: { byCpu: { name: string; cpu: number }[]; byMemory: { name: string; memKb: number }[] } }
+interface PulseOpsMini { onData(callback: (data: MiniData) => void): void; open(): void; quit(): void }

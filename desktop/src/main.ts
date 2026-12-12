@@ -1,5 +1,5 @@
 import os from "node:os";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, screen, Menu, nativeTheme, Notification, protocol, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import * as ops from "./ops";
 import * as apps from "./apps";
 import * as scan from "./scan";
@@ -25,6 +25,9 @@ const appScheme = "pulseops";
 const connectPage = `${appScheme}://app/connect`;
 const connectionFile = () => path.join(app.getPath("userData"), "connection.json");
 const assets: Record<string, [string, string]> = {
+  "/mini": ["mini.html", "text/html; charset=utf-8"],
+  "/mini.js": ["mini.js", "text/javascript; charset=utf-8"],
+  "/mini.css": ["mini.css", "text/css; charset=utf-8"],
   "/connect": ["connect.html", "text/html; charset=utf-8"],
   "/connect.js": ["connect.js", "text/javascript; charset=utf-8"],
   "/connect.css": ["connect.css", "text/css; charset=utf-8"],
@@ -280,7 +283,82 @@ async function runRuleAction(rule: AutomationRule, point: SamplePoint): Promise<
   audit("rule.quit-process", `${label}; asked ${stopped} ${rule.processName} process(es) to quit`);
 }
 
+let miniWindow: BrowserWindow | undefined;
+let miniTimer: NodeJS.Timeout | undefined;
+let miniApps: MiniData["apps"] = { byCpu: [], byMemory: [] };
+let miniAppsAt = 0;
+let miniBattery: MiniData["battery"] = null;
+let miniBatteryAt = 0;
+let miniHiddenAt = 0;
+
+function isMiniFrame(event: Electron.IpcMainEvent): boolean {
+  try {
+    const url = new URL(event.senderFrame?.url ?? "");
+    return event.senderFrame === event.sender.mainFrame && url.protocol === `${appScheme}:` && url.host === "app" && url.pathname === "/mini";
+  } catch { return false; }
+}
+
+async function pushMini(): Promise<void> {
+  if (!miniWindow || miniWindow.isDestroyed() || !miniWindow.isVisible() || !sampler) return;
+  const point = sampler.snapshot().history.at(-1);
+  if (!point) return;
+  const now = Date.now();
+  if (now - miniAppsAt > 5000) {
+    miniAppsAt = now;
+    try {
+      const groups = groupProcesses(await ops.processes());
+      miniApps = { byCpu: [...groups].sort((a, b) => b.cpu - a.cpu).slice(0, 3).map((g) => ({ name: g.name, cpu: g.cpu })), byMemory: [...groups].sort((a, b) => b.memKb - a.memKb).slice(0, 3).map((g) => ({ name: g.name, memKb: g.memKb })) };
+    } catch { /* keep the previous list */ }
+  }
+  if (now - miniBatteryAt > 30_000) {
+    miniBatteryAt = now;
+    try { const info = await batteryInfo(); miniBattery = info.present ? { percent: info.percent, state: info.state } : null; } catch { /* keep previous */ }
+  }
+  if (!miniWindow || miniWindow.isDestroyed()) return;
+  const data: MiniData = { cpu: point.cpu, memory: point.memory, disk: point.disk, netIn: point.netIn ?? 0, netOut: point.netOut ?? 0, battery: miniBattery, apps: miniApps };
+  miniWindow.webContents.send("pulseops:mini-data", data);
+}
+
+function toggleMini(bounds: Electron.Rectangle): void {
+  if (miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) { miniWindow.hide(); return; }
+  if (Date.now() - miniHiddenAt < 300) return;
+  if (!miniWindow || miniWindow.isDestroyed()) {
+    const page = `${appScheme}://app/mini`;
+    const window = new BrowserWindow({
+      width: 320, height: 430, show: false, frame: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      skipTaskbar: true, alwaysOnTop: true, hasShadow: true, roundedCorners: true,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? "#101315" : "#ffffff",
+      webPreferences: { preload: path.join(__dirname, "preload-mini.js"), contextIsolation: true, nodeIntegration: false, webviewTag: false, sandbox: true, webSecurity: true, devTools: !app.isPackaged }
+    });
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.on("will-navigate", (event, target) => { if (target !== page) event.preventDefault(); });
+    window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+    window.on("hide", () => { miniHiddenAt = Date.now(); });
+    window.on("blur", () => { if (!window.isDestroyed() && !window.webContents.isDevToolsOpened()) window.hide(); });
+    window.on("closed", () => { if (miniWindow === window) miniWindow = undefined; });
+    miniWindow = window;
+    void window.loadURL(page).catch((error) => console.error("PulseOps mini dashboard failed to load:", error));
+  }
+  const window = miniWindow;
+  const [w, h] = window.getSize() as [number, number];
+  const area = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea;
+  const x = Math.min(Math.max(Math.round(bounds.x + bounds.width / 2 - w / 2), area.x + 8), area.x + area.width - w - 8);
+  const y = process.platform === "darwin" ? bounds.y + bounds.height + 6 : Math.max(area.y + 8, bounds.y - h - 6);
+  window.setPosition(x, y, false);
+  const reveal = (): void => { if (window.isDestroyed()) return; window.show(); window.focus(); void pushMini(); };
+  if (window.webContents.isLoading()) window.webContents.once("did-finish-load", reveal); else reveal();
+  clearInterval(miniTimer);
+  miniTimer = setInterval(() => void pushMini(), 2000);
+  miniTimer.unref();
+}
+
+ipcMain.on("pulseops:mini-open", (event) => { if (isMiniFrame(event)) { miniWindow?.hide(); createLocalWindow(); } });
+ipcMain.on("pulseops:mini-quit", (event) => { if (isMiniFrame(event)) app.quit(); });
+
 function stopLocalMode(): void {
+  clearInterval(miniTimer);
+  if (miniWindow && !miniWindow.isDestroyed()) miniWindow.destroy();
+  miniWindow = undefined;
   sampler?.stop();
   sampler = undefined;
   clearInterval(pruneTimer);
@@ -360,7 +438,7 @@ async function startLocalMode(): Promise<void> {
     };
     usageTimer = setInterval(() => void flushUsage(), 60_000);
     usageTimer.unref();
-    tray = createTray({ onOpen: () => { createLocalWindow(); }, onQuit: () => app.quit() });
+    tray = createTray({ onOpen: () => { createLocalWindow(); }, onQuit: () => app.quit(), onToggle: toggleMini });
     sampler = createSampler({
       thresholds: initialThresholds,
       onSample: (point, alerts) => {
