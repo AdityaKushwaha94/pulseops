@@ -7,6 +7,7 @@ import * as health from "./health";
 import { checkForUpdates } from "./updater";
 import { buildFacts, chatWithModel, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
 import { ASK_SYSTEM, answerWithoutModel, buildDigest, buildReportHtml, digestText } from "./report";
+import { securityReview } from "./review";
 import { batteryInfo, energyByApp } from "./battery";
 import { defaultPrefs, inQuietHours, sanitizePrefs } from "./prefs";
 import { diagnose } from "./diagnose";
@@ -495,6 +496,7 @@ const readOnlyOps: Record<string, Handler> = {
   history: ({ rangeMs }: OpMap["history"]["args"]) => { if (!store) throw new Error("History is unavailable."); return store.history(Number(rangeMs)); },
   listRules: () => store?.rules() ?? [],
   getPrefs: () => prefs,
+  securityReview: () => securityReview(),
   battery: async ({ hours }: OpMap["battery"]["args"]): Promise<OpMap["battery"]["result"]> => {
     const span = Math.min(Math.max(Number(hours) || 24, 1), 24 * 30);
     const info = await batteryInfo();

@@ -129,3 +129,9 @@ interface BatteryPoint { t: number; pct: number; charging: boolean }
 interface OpMap {
   battery: { args: { hours?: number }; result: { info: BatteryInfo; points: BatteryPoint[]; apps: { name: string; avg: number }[]; appsSupported: boolean; days: number } };
 }
+
+interface OpenPort { process: string; pid: number; port: number; address: string; exposed: boolean }
+interface BackgroundItem { label: string; path: string; program: string; scope: string; level: "warn" | "info"; issue: string }
+interface OpMap {
+  securityReview: { args: Record<string, never>; result: { ports: OpenPort[]; portsNote: string; background: BackgroundItem[]; scanned: number; backgroundSupported: boolean } };
+}
