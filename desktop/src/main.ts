@@ -7,6 +7,7 @@ import * as health from "./health";
 import { checkForUpdates } from "./updater";
 import { buildFacts, chatWithModel, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
 import { ASK_SYSTEM, answerWithoutModel, buildDigest, buildReportHtml, digestText } from "./report";
+import { defaultPrefs, inQuietHours, sanitizePrefs } from "./prefs";
 import { diagnose } from "./diagnose";
 import { runSpeedTest } from "./speedtest";
 import { createLeakWatcher } from "./leaks";
@@ -44,6 +45,7 @@ let sampler: ReturnType<typeof createSampler> | undefined;
 let store: Store | undefined;
 let tray: ReturnType<typeof createTray> | undefined;
 let pruneTimer: NodeJS.Timeout | undefined;
+let weeklyTimer: NodeJS.Timeout | undefined;
 let leakTimer: NodeJS.Timeout | undefined;
 let usageTimer: NodeJS.Timeout | undefined;
 let usagePending = { rx: 0, tx: 0 };
@@ -97,12 +99,27 @@ async function writeAtomic(file: string, data: unknown): Promise<void> {
   await rename(temporaryFile, file);
 }
 
-async function readThresholds(): Promise<Thresholds> {
+let prefs: Prefs = { ...defaultPrefs };
+let lastReport = 0;
+
+async function readSettings(): Promise<Thresholds> {
   try {
-    return sanitizeThresholds(JSON.parse(await readFile(settingsFile(), "utf8")).thresholds);
+    const parsed = JSON.parse(await readFile(settingsFile(), "utf8")) as Record<string, unknown>;
+    prefs = sanitizePrefs(parsed["prefs"]);
+    lastReport = Number(parsed["lastReport"]) || 0;
+    return sanitizeThresholds(parsed["thresholds"]);
   } catch {
     return { ...defaultThresholds };
   }
+}
+
+async function saveSettings(): Promise<void> {
+  await writeAtomic(settingsFile(), { thresholds: sampler?.snapshot().thresholds ?? defaultThresholds, prefs, lastReport });
+}
+
+function applyPrefs(): void {
+  store?.setRetentionDays(prefs.retentionDays);
+  try { app.setLoginItemSettings({ openAtLogin: prefs.launchAtLogin }); } catch { /* not supported in this build */ }
 }
 
 async function saveServerUrl(url: string): Promise<void> {
@@ -238,6 +255,7 @@ function audit(action: string, detail: string): void {
 }
 
 function notify(title: string, body: string): void {
+  if (!prefs.notifications || inQuietHours(prefs, new Date())) return;
   if (Notification.isSupported()) new Notification({ title, body }).show();
 }
 
@@ -263,6 +281,7 @@ function stopLocalMode(): void {
   sampler?.stop();
   sampler = undefined;
   clearInterval(pruneTimer);
+  clearInterval(weeklyTimer);
   clearInterval(leakTimer);
   clearInterval(usageTimer);
   leaks = undefined;
@@ -274,8 +293,10 @@ function stopLocalMode(): void {
 
 async function startLocalMode(): Promise<void> {
   if (!sampler) {
+    const initialThresholds = await readSettings();
     try {
       store = openStore(path.join(app.getPath("userData"), "history.db"));
+      store.setRetentionDays(prefs.retentionDays);
       store.prune();
       pruneTimer = setInterval(() => store?.prune(), 6 * 3600 * 1000);
       pruneTimer.unref();
@@ -294,6 +315,9 @@ async function startLocalMode(): Promise<void> {
     void sampleApps();
     leakTimer = setInterval(() => void sampleApps(), 60_000);
     leakTimer.unref();
+    weeklyTimer = setInterval(() => void weeklyReportIfDue(), 3600_000);
+    weeklyTimer.unref();
+    setTimeout(() => void weeklyReportIfDue(), 90_000).unref();
     const today = (): string => new Date().toLocaleDateString("en-CA");
     const lastApp = new Map<string, { rx: number; tx: number }>();
     const flushUsage = async (): Promise<void> => {
@@ -320,7 +344,7 @@ async function startLocalMode(): Promise<void> {
     usageTimer.unref();
     tray = createTray({ onOpen: () => { createLocalWindow(); }, onQuit: () => app.quit() });
     sampler = createSampler({
-      thresholds: await readThresholds(),
+      thresholds: initialThresholds,
       onSample: (point, alerts) => {
         try { store?.addSample(point); } catch { /* history is best effort */ }
         usagePending.rx += point.netInBytes ?? 0;
@@ -330,12 +354,8 @@ async function startLocalMode(): Promise<void> {
         if (localWindow && !localWindow.isDestroyed()) localWindow.webContents.send("pulseops:sample", { point, alerts });
       },
       onAlert: (alert) => {
-        if (!Notification.isSupported()) return;
         const names = { cpu: "CPU", memory: "Memory", disk: "Disk" };
-        new Notification({
-          title: `PulseOps: ${names[alert.metric]} above ${alert.threshold}%`,
-          body: `${names[alert.metric]} is at ${alert.peak.toFixed(1)}% on this computer.`
-        }).show();
+        notify(`PulseOps: ${names[alert.metric]} above ${alert.threshold}%`, `${names[alert.metric]} is at ${alert.peak.toFixed(1)}% on this computer.`);
       }
     });
     sampler.start();
@@ -437,7 +457,7 @@ ipcMain.handle("pulseops:set-thresholds", async (event, value: unknown) => {
   if (!isLocalFrame(event) || !sampler) throw new Error("Local monitoring is unavailable.");
   const thresholds = sampler.setThresholds(value);
   try {
-    await writeAtomic(settingsFile(), { thresholds });
+    await saveSettings();
   } catch {
     throw new Error("Could not save thresholds. Check disk permissions and try again.");
   }
@@ -457,6 +477,7 @@ const readOnlyOps: Record<string, Handler> = {
   ping: ops.ping, lookup: ops.lookup, startupItems: ops.startupItems,
   history: ({ rangeMs }: OpMap["history"]["args"]) => { if (!store) throw new Error("History is unavailable."); return store.history(Number(rangeMs)); },
   listRules: () => store?.rules() ?? [],
+  getPrefs: () => prefs,
   deleteRule: ({ id }: OpMap["deleteRule"]["args"]) => { if (!store || !Number.isInteger(id)) throw new Error("Invalid rule."); store.deleteRule(id); audit("rule.delete", `rule ${id}`); return { deleted: true }; },
   auditLog: () => store?.auditLog() ?? [],
   largeFiles: scan.largeFiles,
@@ -534,6 +555,40 @@ function askConfirm(message: string, detail: string, action: string): Promise<bo
   return (localWindow ? dialog.showMessageBox(localWindow, options) : dialog.showMessageBox(options)).then(({ response }) => response === 0);
 }
 
+async function renderReportPdf(span: number, model: string | null): Promise<Buffer> {
+  if (!store || !sampler) throw new Error("History is unavailable.");
+  const digest = buildDigest(store, span);
+  const snapshot = sampler.snapshot();
+  const [processes, report, models] = await Promise.all([ops.processes(), health.healthReport(), localModels()]);
+  const input: InsightInput = { host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks };
+  let summary = summarizeByRules(input);
+  let summarySource = "Built-in analysis, no AI model used.";
+  if (model && models.includes(model)) {
+    try { summary = await summarizeWithModel(model, buildFacts(input).facts); summarySource = `Written by ${model}, running on this device.`; } catch { /* keep built-in summary */ }
+  }
+  const topApps = groupProcesses(processes).sort((a, b) => b.memKb - a.memKb).slice(0, 5).map((g) => `${g.name}: ${(g.memKb / 1048576).toFixed(1)} GB memory, ${g.cpu.toFixed(0)}% CPU`);
+  const html = buildReportHtml({ digest, hostLine: `${os.hostname()} · ${snapshot.host.platform} ${snapshot.host.arch} · ${snapshot.host.cpus} cores`, summary, summarySource, warnings: report.checks.filter((c) => c.status === "warn").map((c) => `${c.label}: ${c.detail}`), topApps });
+  const printer = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false, contextIsolation: true } });
+  try {
+    await printer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    return await printer.webContents.printToPDF({ printBackground: true, pageSize: "A4", margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } });
+  } finally { printer.destroy(); }
+}
+
+async function weeklyReportIfDue(): Promise<void> {
+  if (!prefs.weeklyReport || !store || Date.now() - lastReport < 7 * 86400_000) return;
+  try {
+    const folder = path.join(app.getPath("documents"), "PulseOps Reports");
+    await mkdir(folder, { recursive: true });
+    const file = path.join(folder, `PulseOps weekly ${new Date().toLocaleDateString("en-CA")}.pdf`);
+    await writeFile(file, await renderReportPdf(168, null));
+    lastReport = Date.now();
+    await saveSettings();
+    audit("report.weekly", `saved ${path.basename(file)}`);
+    notify("Your weekly report is ready", `Saved to Documents/PulseOps Reports/${path.basename(file)}`);
+  } catch (error) { console.error("Weekly report failed:", error); }
+}
+
 const guardedOps: Record<string, Handler> = {
   async trash({ paths }: OpMap["trash"]["args"]) {
     if (!Array.isArray(paths) || !paths.length || paths.length > 500) throw new Error("Select between 1 and 500 items.");
@@ -605,30 +660,51 @@ const guardedOps: Record<string, Handler> = {
     return { trashed, failed };
   },
   async exportReport({ hours, model }: OpMap["exportReport"]["args"]) {
-    if (!store || !sampler) throw new Error("History is unavailable.");
     const span = Number(hours) === 24 ? 24 : 168;
-    const digest = buildDigest(store, span);
-    const snapshot = sampler.snapshot();
-    const [processes, report, models] = await Promise.all([ops.processes(), health.healthReport(), localModels()]);
-    const input: InsightInput = { host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks };
-    let summary = summarizeByRules(input);
-    let summarySource = "Built-in analysis, no AI model used.";
-    if (model && models.includes(String(model))) {
-      try { summary = await summarizeWithModel(String(model), buildFacts(input).facts); summarySource = `Written by ${model}, running on this device.`; } catch { /* keep built-in summary */ }
-    }
-    const topApps = groupProcesses(processes).sort((a, b) => b.memKb - a.memKb).slice(0, 5).map((g) => `${g.name}: ${(g.memKb / 1048576).toFixed(1)} GB memory, ${g.cpu.toFixed(0)}% CPU`);
-    const html = buildReportHtml({ digest, hostLine: `${os.hostname()} · ${snapshot.host.platform} ${snapshot.host.arch} · ${snapshot.host.cpus} cores`, summary, summarySource, warnings: report.checks.filter((c) => c.status === "warn").map((c) => `${c.label}: ${c.detail}`), topApps });
+    const pdf = await renderReportPdf(span, model ? String(model) : null);
     const options: Electron.SaveDialogOptions = { title: "Save report", defaultPath: path.join(app.getPath("documents"), `PulseOps report ${new Date().toLocaleDateString("en-CA")}.pdf`), filters: [{ name: "PDF", extensions: ["pdf"] }] };
     const chosen = await (localWindow ? dialog.showSaveDialog(localWindow, options) : dialog.showSaveDialog(options));
     if (chosen.canceled || !chosen.filePath) return { cancelled: true };
-    const printer = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false, contextIsolation: true } });
-    try {
-      await printer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-      const pdf = await printer.webContents.printToPDF({ printBackground: true, pageSize: "A4", margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } });
-      await writeFile(chosen.filePath, pdf);
-    } finally { printer.destroy(); }
+    await writeFile(chosen.filePath, pdf);
     audit("report.export", `${span} hours saved as ${path.basename(chosen.filePath)}`);
     return { path: chosen.filePath };
+  },
+  async setPrefs({ prefs: value }: OpMap["setPrefs"]["args"]) {
+    const next = sanitizePrefs(value);
+    const loginChanged = next.launchAtLogin !== prefs.launchAtLogin;
+    prefs = next;
+    applyPrefs();
+    try { await saveSettings(); } catch { throw new Error("Could not save settings. Check disk permissions and try again."); }
+    audit("settings.change", `notifications ${next.notifications ? "on" : "off"}, quiet hours ${next.quietEnabled ? `${next.quietStart}:00 to ${next.quietEnd}:00` : "off"}, keep ${next.retentionDays} days, launch at login ${next.launchAtLogin ? "on" : "off"}${loginChanged ? " (changed)" : ""}, weekly report ${next.weeklyReport ? "on" : "off"}`);
+    return prefs;
+  },
+  async exportSettings() {
+    const options: Electron.SaveDialogOptions = { title: "Export settings", defaultPath: path.join(app.getPath("documents"), "PulseOps settings.json"), filters: [{ name: "JSON", extensions: ["json"] }] };
+    const chosen = await (localWindow ? dialog.showSaveDialog(localWindow, options) : dialog.showSaveDialog(options));
+    if (chosen.canceled || !chosen.filePath) return { cancelled: true };
+    const rules = (store?.rules() ?? []).map(({ id: _id, ...rest }) => rest);
+    await writeFile(chosen.filePath, JSON.stringify({ app: "pulseops", version: 1, thresholds: sampler?.snapshot().thresholds, prefs, rules }, null, 2), "utf8");
+    audit("settings.export", path.basename(chosen.filePath));
+    return { path: chosen.filePath };
+  },
+  async importSettings() {
+    if (!store || !sampler) throw new Error("History is unavailable.");
+    const options: Electron.OpenDialogOptions = { title: "Import settings", properties: ["openFile"], filters: [{ name: "JSON", extensions: ["json"] }] };
+    const chosen = await (localWindow ? dialog.showOpenDialog(localWindow, options) : dialog.showOpenDialog(options));
+    const file = chosen.canceled ? undefined : chosen.filePaths[0];
+    if (!file) return { cancelled: true };
+    let data: Record<string, unknown>;
+    try { data = JSON.parse((await readFile(file, "utf8")).slice(0, 1_000_000)) as Record<string, unknown>; } catch { throw new Error("That file is not a PulseOps settings file."); }
+    if (data["app"] !== "pulseops") throw new Error("That file is not a PulseOps settings file.");
+    const rules = (Array.isArray(data["rules"]) ? data["rules"] : []).slice(0, 50).map((r) => { const { id: _ignored, ...rest } = (r ?? {}) as Record<string, unknown>; return sanitizeRule(rest); });
+    if (!await askConfirm("Import these settings?", `${rules.length} rule${rules.length === 1 ? "" : "s"} will be added, and your alert limits and preferences replaced.`, "Import")) return { cancelled: true };
+    sampler.setThresholds(data["thresholds"]);
+    prefs = sanitizePrefs(data["prefs"]);
+    applyPrefs();
+    for (const rule of rules) store.saveRule(rule);
+    await saveSettings();
+    audit("settings.import", `${rules.length} rule(s) from ${path.basename(file)}`);
+    return { rules: rules.length };
   },
   async revealItem({ path: value }: OpMap["revealItem"]["args"]) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
   async chooseFolder() {

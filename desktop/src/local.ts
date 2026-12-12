@@ -537,6 +537,27 @@ $("#report-run").addEventListener("click", () => {
     .finally(() => { button.disabled = false; });
 });
 
+/* ---------- First-run welcome ---------- */
+if (!localStorage.getItem("pulseops-welcomed")) {
+  const card = document.createElement("section");
+  card.className = "panel welcome";
+  const steps: [string, string][] = [["Overview", "live health, a plain-language summary, and Why is it slow?"], ["Ask your computer", "type a question about the last day or week, or export a PDF report"], ["Network, Files, Apps, Storage", "see what uses data, find big files, uninstall apps cleanly"], ["Rules and Settings", "get warned before problems start, and set quiet hours"]];
+  const title = document.createElement("h2");
+  title.textContent = "Welcome to PulseOps";
+  const sub = document.createElement("p");
+  sub.className = "muted";
+  sub.textContent = "Everything runs on this computer. Nothing is sent anywhere. Here is where to start:";
+  const list = document.createElement("ul");
+  for (const [name, text] of steps) { const li = document.createElement("li"); const strong = document.createElement("strong"); strong.textContent = name; li.append(strong, `: ${text}`); list.append(li); }
+  const dismiss = document.createElement("button");
+  dismiss.className = "btn primary";
+  dismiss.type = "button";
+  dismiss.textContent = "Got it";
+  dismiss.addEventListener("click", () => { localStorage.setItem("pulseops-welcomed", "1"); card.remove(); });
+  card.append(title, sub, list, dismiss);
+  $("#tab-overview").prepend(card);
+}
+
 api.getLocalState().then((snapshot) => {
   state = snapshot;
   for (const key of metricKeys) ($<HTMLFormElement>("#thresholds").elements.namedItem(key) as HTMLInputElement).value = String(state.thresholds[key]);

@@ -539,6 +539,37 @@ function storageRender(): void {
 }
 
 /* ---------- Tabs ---------- */
+
+/* ---------- Settings ---------- */
+async function settingsLoad(): Promise<void> {
+  const root = $("#tab-settings");
+  try {
+    const prefs = await call("getPrefs", {});
+    const save = (change: Partial<Prefs>): void => {
+      Object.assign(prefs, change);
+      call("setPrefs", { prefs }).then((saved) => { Object.assign(prefs, saved); toast("Saved."); }).catch(() => { void settingsLoad(); });
+    };
+    const row = (title: string, hint: string, control: HTMLElement): HTMLElement => h("div", { class: "setting-row" }, h("div", {}, h("strong", {}, title), h("p", { class: "muted" }, hint)), control);
+    const toggle = (value: boolean, onChange: (next: boolean) => void, label: string): HTMLElement => h("input", { type: "checkbox", checked: value, "aria-label": label, onchange: (e: Event) => onChange((e.target as HTMLInputElement).checked) });
+    const hours = (value: number, onChange: (next: number) => void, label: string): HTMLElement => h("select", { class: "select", "aria-label": label, onchange: (e: Event) => onChange(Number((e.target as HTMLSelectElement).value)) },
+      ...Array.from({ length: 24 }, (_, i) => h("option", { value: String(i), selected: i === value }, `${String(i).padStart(2, "0")}:00`)));
+    const keep = h("select", { class: "select", "aria-label": "Days of history", onchange: (e: Event) => save({ retentionDays: Number((e.target as HTMLSelectElement).value) }) },
+      ...[1, 3, 7, 14, 30].map((d) => h("option", { value: String(d), selected: d === prefs.retentionDays }, d === 1 ? "1 day" : `${d} days`)));
+    root.replaceChildren(
+      panel("Notifications", "When PulseOps may interrupt you",
+        row("Show notifications", "Alerts, rule actions and memory leak warnings.", toggle(prefs.notifications, (v) => save({ notifications: v }), "Show notifications")),
+        row("Quiet hours", "No notifications during this window. Everything is still recorded in the history of changes.", h("span", { class: "inline" }, toggle(prefs.quietEnabled, (v) => save({ quietEnabled: v }), "Quiet hours"), " from ", hours(prefs.quietStart, (v) => save({ quietStart: v }), "Quiet from"), " to ", hours(prefs.quietEnd, (v) => save({ quietEnd: v }), "Quiet until")))),
+      panel("History and startup", "What PulseOps keeps and when it runs",
+        row("Keep history for", "Longer history lets you look further back and uses a little more disk space.", keep),
+        row("Open at login", "Start PulseOps in the menu bar when you sign in.", toggle(prefs.launchAtLogin, (v) => save({ launchAtLogin: v }), "Open at login")),
+        row("Weekly report", "Save a PDF health report to Documents/PulseOps Reports once a week.", toggle(prefs.weeklyReport, (v) => save({ weeklyReport: v }), "Weekly report"))),
+      panel("Move your setup", "Export your alert limits, rules and preferences to a file, or load them on another computer.",
+        h("div", { class: "toolbar" },
+          h("button", { class: "ghost small", onclick: () => { call("exportSettings", {}).then((r) => { if (r.path) toast("Settings exported."); }).catch(() => { /* toast shown */ }); } }, "Export settings"),
+          h("button", { class: "ghost small", onclick: () => { call("importSettings", {}).then((r) => { if (r.rules !== undefined) { toast("Settings imported."); void settingsLoad(); } }).catch(() => { /* toast shown */ }); } }, "Import settings"))));
+  } catch { /* toast shown */ }
+}
+
 /* ---------- Automation ---------- */
 async function automationLoad(): Promise<void> {
   const root = $("#tab-automation");
@@ -562,8 +593,16 @@ async function automationLoad(): Promise<void> {
       call("saveRule", { rule: { ...rule, enabled: !rule.enabled } }).then((r) => { if (!r.cancelled) void automationLoad(); }).catch(() => { /* toast shown */ });
     };
     const remove = (rule: AutomationRule) => () => { call("deleteRule", { id: rule.id }).then(() => automationLoad()).catch(() => { /* toast shown */ }); };
+    const presets: [string, AutomationRule["metric"], number, number][] = [["Warn me when disk is nearly full", "disk", 90, 600], ["Warn me when CPU stays very high", "cpu", 90, 300], ["Warn me when memory stays very high", "memory", 90, 600]];
+    const quick = h("div", { class: "toolbar" }, h("span", { class: "muted" }, "Quick rules:"), ...presets.map(([label, m, limit, secs]) => h("button", { class: "ghost small", disabled: rules.some((r) => r.name === label), onclick: () => {
+      call("saveRule", { rule: { name: label, metric: m, threshold: limit, forSeconds: secs, action: "notify", processName: "", enabled: true } }).then(() => { toast("Rule added."); void automationLoad(); }).catch(() => { /* toast shown */ });
+    } }, label)));
+    const sentence = h("p", { class: "muted" });
+    const describe = (): void => { sentence.textContent = `${name.value || "This rule"} will ${action.value === "quit-process" ? `close ${proc.value || "the app"}` : "notify you"} when ${metric.options[metric.selectedIndex]?.text ?? ""} is above ${threshold.value}% for ${Math.round(Number(seconds.value) / 60 * 10) / 10} minutes.`; };
+    for (const control of [name, metric, threshold, seconds, action, proc]) control.addEventListener("input", describe);
+    describe();
     root.replaceChildren(
-      panel("Rules", "Do something when CPU, memory or disk stays high. A rule waits 10 minutes before it can act again.",
+      panel("Rules", "Do something when CPU, memory or disk stays high. A rule waits 10 minutes before it can act again.", quick, sentence,
         h("div", { class: "rule-form" }, field("Name", name), field("Watch", metric), field("Goes above (%)", threshold), field("For (seconds)", seconds), field("Then", action), field("App to close", proc), h("button", { class: "primary", onclick: add }, "Add rule")),
         table<AutomationRule>([
           { key: "name", label: "Rule" },
@@ -652,7 +691,7 @@ async function healthLoad(): Promise<void> {
   } catch { /* toast shown */ }
 }
 
-type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation" | "apps" | "health";
+type Tab = "files" | "processes" | "network" | "startup" | "storage" | "automation" | "apps" | "health" | "settings";
 const loaders: Record<Tab, () => Promise<void>> = {
   files: async () => { if (!files.data) await filesLoad(files.host.dirs.home); },
   processes: () => procsLoad(),
@@ -661,13 +700,14 @@ const loaders: Record<Tab, () => Promise<void>> = {
   storage: () => storageLoad(),
   automation: () => automationLoad(),
   apps: () => appsLoad(),
-  health: () => healthLoad()
+  health: () => healthLoad(),
+  settings: () => settingsLoad()
 };
 
 const pageInfo: Record<string, [string, string, string]> = {
   overview: ["Overview", "Live health of this computer", "layout"], processes: ["Activity", "Everything running right now", "cpu"], network: ["Network", "Who is connected, and how much they use", "globe"],
   files: ["Files", "Browse, search and tidy up", "folder"], apps: ["Apps", "Installed apps and clean removal", "grid"], startup: ["Startup", "What opens when you sign in, and background services", "power"],
-  storage: ["Storage", "See what is filling your disk", "disk"], automation: ["Rules", "Let PulseOps act for you, and see what it did", "zap"], health: ["Security", "Is this computer safe and healthy?", "shield"]
+  storage: ["Storage", "See what is filling your disk", "disk"], automation: ["Rules", "Let PulseOps act for you, and see what it did", "zap"], health: ["Security", "Is this computer safe and healthy?", "shield"], settings: ["Settings", "Notifications, history and startup", "gear"]
 };
 let currentTab = "overview";
 

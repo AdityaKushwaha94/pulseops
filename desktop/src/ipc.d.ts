@@ -115,3 +115,11 @@ interface OpMap {
   ask: { args: { question: string; model?: string | null; hours?: number }; result: { answer: string; source: "model" | "history"; model: string; note: string } };
   exportReport: { args: { hours: number; model?: string | null }; result: Cancellable & { path?: string } };
 }
+
+interface Prefs { notifications: boolean; quietEnabled: boolean; quietStart: number; quietEnd: number; retentionDays: number; launchAtLogin: boolean; weeklyReport: boolean }
+interface OpMap {
+  getPrefs: { args: Record<string, never>; result: Prefs };
+  setPrefs: { args: { prefs: Prefs }; result: Prefs };
+  exportSettings: { args: Record<string, never>; result: Cancellable & { path?: string } };
+  importSettings: { args: Record<string, never>; result: Cancellable & { rules?: number } };
+}
