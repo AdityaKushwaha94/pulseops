@@ -476,6 +476,44 @@ function finderSections(): HTMLElement[] {
   return out;
 }
 
+interface DiskResult { t: number; write: number; latency: number }
+let diskNode: HTMLElement | null = null;
+function diskPanel(): HTMLElement {
+  if (diskNode) return diskNode;
+  const holder = h("section", { class: "panel", id: "disk-panel" });
+  const forecast = h("div", { class: "cards" });
+  const speed = h("div", { class: "cards" });
+  const status = h("p", { class: "muted" });
+  const stored = (): DiskResult[] => { try { return JSON.parse(localStorage.getItem("pulseops-disk") ?? "[]") as DiskResult[]; } catch { return []; } };
+  const drawSpeed = (): void => {
+    const last = stored()[0];
+    speed.replaceChildren(...(last ? [
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Write speed"), h("strong", {}, `${last.write.toLocaleString()} MB/s`), h("span", { class: "muted" }, new Date(last.t).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))),
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Small write delay"), h("strong", {}, `${last.latency} ms`), h("span", { class: "muted" }, "per 4 KB write"))
+    ] : [h("p", { class: "muted" }, "No test yet.")]));
+  };
+  drawSpeed();
+  const run = h("button", { class: "btn", onclick: () => {
+    run.disabled = true;
+    status.textContent = "Testing. This takes a few seconds…";
+    call("diskSpeed", {}).then((r) => {
+      if (r.cancelled || r.writeMBps === undefined) { status.textContent = ""; return; }
+      localStorage.setItem("pulseops-disk", JSON.stringify([{ t: Date.now(), write: r.writeMBps, latency: r.syncLatencyMs ?? 0 }, ...stored()].slice(0, 20)));
+      status.textContent = `Wrote ${r.testedMb} MB to ${r.folder}. The result is approximate: it uses one sequential write.`;
+      drawSpeed();
+    }).catch(() => { status.textContent = ""; }).finally(() => { run.disabled = false; });
+  } }, "Test disk speed");
+  call("diskForecast", {}).then((f) => {
+    const when = f.daysLeft === null ? null : f.daysLeft > 365 ? "more than a year" : f.daysLeft >= 60 ? `about ${Math.round(f.daysLeft / 30)} months` : `about ${f.daysLeft} day${f.daysLeft === 1 ? "" : "s"}`;
+    forecast.replaceChildren(
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Disk used now"), h("strong", {}, `${f.current}%`)),
+      h("div", { class: "card-mini" }, h("span", { class: "muted" }, "Estimated time until full"), h("strong", {}, !f.ready ? "Not enough data" : when ?? "Not filling up"), h("span", { class: "muted" }, f.ready && f.daysLeft !== null ? `${f.note} Confidence: ${f.confidence}.` : f.note)));
+  }).catch(() => { /* toast shown */ });
+  holder.append(h("div", { class: "panel-head" }, h("div", {}, h("h2", {}, "Disk speed and when it fills up"), h("p", {}, "The forecast uses your recorded history. The speed test writes a temporary file and deletes it."))), forecast, speed, h("div", { class: "toolbar" }, run), status);
+  diskNode = holder;
+  return holder;
+}
+
 async function storageLoad(): Promise<void> {
   const root = $("#tab-storage");
   if (!storage.targets) root.replaceChildren(panel("Storage", "Measuring cleanup candidates…"));
@@ -518,6 +556,7 @@ function storageRender(): void {
   const total = chosen.reduce((sum, r) => sum + r.bytes, 0);
   const sections: HTMLElement[] = [panel("What is filling your disk", `Nothing is removed until you confirm, and removed items go to the ${trashName()}.`, cards,
     h("div", { class: "toolbar" }, h("button", { class: "ghost small", onclick: () => { storage.targets = null; storage.data = null; storage.dir = null; void storageLoad(); } }, icon("refresh"), "Re-measure"), h("button", { class: "ghost small", onclick: () => void analyze(files.host.dirs.home) }, "Open home folder")))];
+  sections.push(diskPanel());
   sections.push(...finderSections());
   const dir = storage.dir;
   if (dir) {

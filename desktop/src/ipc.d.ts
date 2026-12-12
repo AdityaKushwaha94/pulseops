@@ -138,3 +138,8 @@ interface OpMap {
 
 interface MiniData { cpu: number; memory: number; disk: number; netIn: number; netOut: number; battery: { percent: number; state: string } | null; apps: { byCpu: { name: string; cpu: number }[]; byMemory: { name: string; memKb: number }[] } }
 interface PulseOpsMini { onData(callback: (data: MiniData) => void): void; open(): void; quit(): void }
+
+interface OpMap {
+  diskSpeed: { args: Record<string, never>; result: Cancellable & { writeMBps?: number; syncLatencyMs?: number; testedMb?: number; folder?: string } };
+  diskForecast: { args: Record<string, never>; result: { ready: boolean; current: number; slopePerDay: number; daysLeft: number | null; spanDays: number; confidence: "low" | "medium" | "high"; note: string } };
+}
