@@ -4,7 +4,16 @@ PulseOps is a distributed host-monitoring service with a TypeScript and Express 
 
 ## Download the desktop app
 
-Free for macOS, Windows and Linux. Get the latest installer from the [Releases page](https://github.com/AdityaKushwaha94/pulseops/releases/latest), then follow [docs/install.md](docs/install.md) for the first-run steps. It monitors this computer on its own: no server, account or cloud needed.
+Free for macOS, Windows and Linux. It monitors this computer on its own: no server, account or cloud needed. Go to the [latest release](https://github.com/AdityaKushwaha94/pulseops/releases/latest) and take the file for your system:
+
+| System | File | Steps |
+|---|---|---|
+| Mac (Apple silicon) | `PulseOps-<version>-mac-arm64.dmg` | Open the DMG and drag PulseOps to Applications. On first launch, approve it in System Settings, Privacy & Security, Open Anyway. |
+| Mac (Intel) | `PulseOps-<version>-mac-x64.dmg` | Same as above. |
+| Windows | `PulseOps-<version>-win-x64.exe` | Run it. If SmartScreen warns, click More info, then Run anyway. |
+| Linux | `PulseOps-<version>-linux-*.AppImage` or `.deb` | `chmod +x` and run the AppImage, or `sudo apt install ./file.deb`. |
+
+The first-launch prompts appear once per computer because the installers are not signed with a paid certificate. Full steps, checksum verification and troubleshooting are in [docs/install.md](docs/install.md).
 
 ## Runtime layout
 
