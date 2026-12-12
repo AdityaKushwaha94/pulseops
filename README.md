@@ -2,6 +2,10 @@
 
 PulseOps is a distributed host-monitoring service with a TypeScript and Express API, PostgreSQL metric storage, Redis coordination, a lightweight Node.js host agent, and a green browser dashboard.
 
+## Download the desktop app
+
+Free for macOS, Windows and Linux. Get the latest installer from the [Releases page](https://github.com/AdityaKushwaha94/pulseops/releases/latest), then follow [docs/install.md](docs/install.md) for the first-run steps. It monitors this computer on its own: no server, account or cloud needed.
+
 ## Runtime layout
 
 - src/app.ts defines the HTTP API, security middleware, readiness probes, metrics, and static dashboard delivery.
