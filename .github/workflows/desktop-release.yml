@@ -61,8 +61,10 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          EXTRA=""
-          if [ "${{ matrix.platform }}" = "mac" ] && [ -n "$APPLE_ID" ] && [ -n "$CSC_LINK" ]; then EXTRA="-c.mac.notarize=true"; fi
+          EXTRA="--publish never"
+          if [ -z "$CSC_LINK" ]; then unset CSC_LINK CSC_KEY_PASSWORD; fi
+          if [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; fi
+          if [ "${{ matrix.platform }}" = "mac" ] && [ -n "$APPLE_ID" ] && [ -n "$CSC_LINK" ]; then EXTRA="$EXTRA -c.mac.notarize=true"; fi
           if [ "${{ matrix.platform }}" = "mac" ]; then EXTRA="$EXTRA --arm64 --x64"; fi
           if [ "${{ matrix.platform }}" = "mac" ] && [ -z "$CSC_LINK" ]; then EXTRA="$EXTRA -c.mac.identity=- -c.mac.hardenedRuntime=false"; fi
           if [ -z "$CSC_LINK" ]; then echo "No signing certificate configured for ${{ matrix.platform }}; building a free installer (macOS is ad-hoc signed, Windows is unsigned)."; fi
