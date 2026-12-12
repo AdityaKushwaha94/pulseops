@@ -36,6 +36,7 @@
     <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2M6 10v4M10 10v4"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/></symbol>
@@ -52,6 +53,7 @@
         <button data-tab="overview" class="active"><svg><use href="#i-layout"/></svg><span>Overview</span><kbd>1</kbd></button>
         <button data-tab="processes"><svg><use href="#i-cpu"/></svg><span>Activity</span><kbd>2</kbd></button>
         <button data-tab="network"><svg><use href="#i-globe"/></svg><span>Network</span><kbd>3</kbd></button>
+        <button data-tab="battery" id="nav-battery" hidden><svg><use href="#i-battery"/></svg><span>Battery</span></button>
         <p class="nav-label">Manage</p>
         <button data-tab="files"><svg><use href="#i-folder"/></svg><span>Files</span><kbd>4</kbd></button>
         <button data-tab="apps"><svg><use href="#i-grid"/></svg><span>Apps</span><kbd>5</kbd></button>
@@ -158,6 +160,7 @@
         <main id="tab-storage" class="tab"></main>
         <main id="tab-automation" class="tab"></main>
         <main id="tab-health" class="tab"></main>
+        <main id="tab-battery" class="tab"></main>
         <main id="tab-settings" class="tab"></main>
       </div>
     </section>

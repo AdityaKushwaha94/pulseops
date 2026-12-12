@@ -7,6 +7,7 @@ import * as health from "./health";
 import { checkForUpdates } from "./updater";
 import { buildFacts, chatWithModel, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
 import { ASK_SYSTEM, answerWithoutModel, buildDigest, buildReportHtml, digestText } from "./report";
+import { batteryInfo, energyByApp } from "./battery";
 import { defaultPrefs, inQuietHours, sanitizePrefs } from "./prefs";
 import { diagnose } from "./diagnose";
 import { runSpeedTest } from "./speedtest";
@@ -46,6 +47,7 @@ let store: Store | undefined;
 let tray: ReturnType<typeof createTray> | undefined;
 let pruneTimer: NodeJS.Timeout | undefined;
 let weeklyTimer: NodeJS.Timeout | undefined;
+let batteryTimer: NodeJS.Timeout | undefined;
 let leakTimer: NodeJS.Timeout | undefined;
 let usageTimer: NodeJS.Timeout | undefined;
 let usagePending = { rx: 0, tx: 0 };
@@ -282,6 +284,7 @@ function stopLocalMode(): void {
   sampler = undefined;
   clearInterval(pruneTimer);
   clearInterval(weeklyTimer);
+  clearInterval(batteryTimer);
   clearInterval(leakTimer);
   clearInterval(usageTimer);
   leaks = undefined;
@@ -315,6 +318,20 @@ async function startLocalMode(): Promise<void> {
     void sampleApps();
     leakTimer = setInterval(() => void sampleApps(), 60_000);
     leakTimer.unref();
+    let batteryTick = 0;
+    const sampleBattery = async (): Promise<void> => {
+      try {
+        const info = await batteryInfo();
+        if (!info.present) return;
+        const now = Date.now();
+        store?.addBattery(now, info.percent, info.state === "charging");
+        batteryTick += 1;
+        if (info.state === "discharging" && batteryTick % 5 === 1) store?.addBatteryApps(new Date(now).toLocaleDateString("en-CA"), await energyByApp());
+      } catch { /* try again next minute */ }
+    };
+    void sampleBattery();
+    batteryTimer = setInterval(() => void sampleBattery(), 60_000);
+    batteryTimer.unref();
     weeklyTimer = setInterval(() => void weeklyReportIfDue(), 3600_000);
     weeklyTimer.unref();
     setTimeout(() => void weeklyReportIfDue(), 90_000).unref();
@@ -478,6 +495,13 @@ const readOnlyOps: Record<string, Handler> = {
   history: ({ rangeMs }: OpMap["history"]["args"]) => { if (!store) throw new Error("History is unavailable."); return store.history(Number(rangeMs)); },
   listRules: () => store?.rules() ?? [],
   getPrefs: () => prefs,
+  battery: async ({ hours }: OpMap["battery"]["args"]): Promise<OpMap["battery"]["result"]> => {
+    const span = Math.min(Math.max(Number(hours) || 24, 1), 24 * 30);
+    const info = await batteryInfo();
+    const days = Math.max(1, Math.min(7, Math.ceil(span / 24)));
+    const since = new Date(Date.now() - (days - 1) * 86400000).toLocaleDateString("en-CA");
+    return { info, points: info.present ? store?.batteryHistory(span * 3600_000) ?? [] : [], apps: store?.batteryApps(since) ?? [], appsSupported: process.platform === "darwin", days };
+  },
   deleteRule: ({ id }: OpMap["deleteRule"]["args"]) => { if (!store || !Number.isInteger(id)) throw new Error("Invalid rule."); store.deleteRule(id); audit("rule.delete", `rule ${id}`); return { deleted: true }; },
   auditLog: () => store?.auditLog() ?? [],
   largeFiles: scan.largeFiles,
