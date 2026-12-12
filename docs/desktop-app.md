@@ -53,6 +53,28 @@ Privacy: the model is reached only at `127.0.0.1:11434`. Models served from Olla
 
 The Overview shows usage over time (live or 1 hour to 7 days from saved history), internet speed (download and upload, also saved), per-core CPU, a memory breakdown (apps, system, squeezed, cached files, free), a disk ring, the busiest apps by CPU, and the apps using the most memory. Internet speed uses the network adapters' byte counters, so it needs no special permissions.
 
+### Top app and its sub-processes
+
+The Overview picks the app using the most CPU and memory combined, and shows its process count, a ring of its memory by role (for a browser: web pages and tabs, graphics, background services, main process), its own CPU and memory history, and its biggest sub-processes. The dropdown switches to any other top app. Apps are grouped by name, so a browser's helper processes count together.
+
+### Slowdown finder, normal usage and leak watching
+
+- **Why is it slow?** (Summary card) checks memory, compressed memory, swap, CPU, disk, heat, uptime, startup items and apps with very many processes, then lists what it found, biggest first, with the evidence and what to do.
+- **Usually X% at this hour** appears on the CPU, memory and disk cards once there are at least 60 saved samples for the current hour of the day from earlier days.
+- **Keep an eye on** appears when an app's memory has grown steadily (at least 500 MB, 300 MB per hour, a straight-line fit of 0.8 or better) over 20+ minutes. A one-off jump that then flattens is not flagged. You get one notification per app every 6 hours.
+
+### Data used and speed
+
+The Network page shows download and upload speed right now, data used today, over 7 days, over 30 days and overall with a 14-day chart, data used by app (macOS), and an internet speed test. Totals come from the network adapters' byte counters (all traffic through the main adapter, so they include local-network traffic and protocol overhead of about 10%) and are saved in `history.db` per day, so they survive restarts, but only count while PulseOps is running. Per-app totals come from `nettop` once a minute and can be lower than the overall total.
+
+The speed test runs only when you click it and confirm. It talks to Cloudflare's public speed server (`speed.cloudflare.com`), measures each direction for about 9 seconds over four separate connections (ignoring the first 1.5 seconds of ramp-up), and uses roughly 50 to 100 MB on a fast connection (less on a slow one). Nothing about you or the computer is sent.
+
+### Ask your computer and report export
+
+The Summary panel has an "Ask" box that answers questions about the last 24 hours or 7 days from the recorded history, for example "why was it slow yesterday afternoon?". The history is bucketed in 30 minute steps with the average and the highest reading, so short spikes are not averaged away. With a local Ollama model selected the answer is written in plain language and quotes the real numbers and times; without one, the app shows the matching facts from the history. Nothing leaves the device.
+
+"Export report" saves a PDF (summary, highlights, CPU and memory chart, per-day table, data usage, top apps, health warnings) to a location you choose in the save dialog. The PDF is rendered in a hidden, sandboxed window with scripts disabled.
+
 ## Build locally
 
 Use Node.js 22.13 or newer and install the lockfile with `npm ci`.

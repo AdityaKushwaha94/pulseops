@@ -12,6 +12,7 @@ const labels: Record<MetricKey, string> = { cpu: "CPU", memory: "Memory", disk: 
 if (navigator.userAgent.includes("Mac")) document.body.classList.add("mac");
 $("#palette-kbd").textContent = navigator.userAgent.includes("Mac") ? "⌘K" : "Ctrl K";
 
+let baselineData: OpMap["baseline"]["result"] | null = null;
 let chartPoints: SamplePoint[] | null = null;
 let rangeLabel = "Live";
 let rangeMs = 0;
@@ -55,7 +56,7 @@ function renderStats(): void {
     top.append(el("span", "stat-label", labels[key]), el("span", `chip ${hot ? "warn" : value !== null && value > limit * 0.8 ? "amber" : ""}`, hot ? "High" : value !== null && value > limit * 0.8 ? "Busy" : "Normal"));
     const big = el("div", "stat-value", value === null ? "—" : value.toFixed(1));
     if (value !== null) big.append(el("small", "", "%"));
-    card.append(top, big, spark(state.history.slice(-60).map((p) => p[key])), el("div", "stat-foot", `Warns at ${limit}%`));
+    card.append(top, big, spark(state.history.slice(-60).map((p) => p[key])), el("div", "stat-foot", baselineData?.ready ? `Usually ${baselineData[key]}% at this hour · warns at ${limit}%` : `Warns at ${limit}%`));
     stats.append(card);
   }
   const load = el("article", "stat");
@@ -235,6 +236,92 @@ function bars(host: HTMLElement, rows: { name: string; value: number; text: stri
   }
 }
 
+interface AppGroup { name: string; cpu: number; memKb: number; procs: ProcessRow[] }
+const appHistory = new Map<string, SamplePoint[]>();
+let focusApp: string | null = null;
+let lastGroups: AppGroup[] = [];
+
+function roleOf(name: string): string {
+  const paren = /\(([^)]+)\)\s*$/.exec(name)?.[1];
+  if (paren) {
+    if (/renderer/i.test(paren)) return "Web pages and tabs";
+    if (/gpu/i.test(paren)) return "Graphics";
+    if (/plugin/i.test(paren)) return "Plugins";
+    if (/utility|network|audio|storage/i.test(paren)) return "Background services";
+    return paren;
+  }
+  if (/ Helper/i.test(name)) return "Helper";
+  return "Main process";
+}
+
+function renderFocus(): void {
+  const cores = Math.max(1, state.host?.cpus ?? 1);
+  const totalMem = state.host ? state.host.memoryBytes / 1024 : 1;
+  const ranked = lastGroups.map((g) => ({ g, score: g.cpu / cores / 100 + g.memKb / totalMem })).sort((a, b) => b.score - a.score).slice(0, 8);
+  if (!ranked.length) return;
+  const select = $<HTMLSelectElement>("#focus-app");
+  if (!focusApp || !ranked.some((r) => r.g.name === focusApp)) focusApp = null;
+  const chosenName = focusApp ?? ranked[0]!.g.name;
+  const group = ranked.find((r) => r.g.name === chosenName)!.g;
+  const wanted = ranked.map((r) => r.g.name).join("|");
+  if (select.dataset["names"] !== wanted) {
+    select.replaceChildren(...ranked.map((r, i) => { const o = document.createElement("option"); o.value = r.g.name; o.textContent = `${r.g.name}${i === 0 ? " (top)" : ""}`; return o; }));
+    select.dataset["names"] = wanted;
+  }
+  select.value = chosenName;
+  const cpuPct = group.cpu / cores;
+  const memGb = group.memKb / 1048576;
+  $("#focus-title").textContent = `${group.name}${chosenName === ranked[0]!.g.name ? " is using the most" : ""}`;
+  $("#focus-sub").textContent = `${group.procs.length} process${group.procs.length === 1 ? "" : "es"} running as part of this app`;
+  const stats = $("#focus-stats");
+  stats.replaceChildren();
+  for (const [text, cls] of [[`${cpuPct.toFixed(1)}% of CPU`, cpuPct > 25 ? "amber" : ""], [`${memGb.toFixed(2)} GB memory`, memGb / (totalMem / 1048576) > 0.25 ? "amber" : ""], [`${((group.memKb / totalMem) * 100).toFixed(0)}% of all memory`, "muted-chip"]] as const) stats.append(el("span", `chip ${cls}`, text));
+
+  const byRole = new Map<string, number>();
+  for (const p of group.procs) byRole.set(roleOf(p.name), (byRole.get(roleOf(p.name)) ?? 0) + p.memKb);
+  const roles = [...byRole.entries()].sort((a, b) => b[1] - a[1]);
+  const shown = roles.slice(0, 4).map(([label, kb], i) => ({ label, value: kb, text: `${(kb / 1048576).toFixed(2)} GB`, slot: i + 1 }));
+  const rest = roles.slice(4).reduce((sum, [, kb]) => sum + kb, 0);
+  if (rest > 0) shown.push({ label: "Other", value: rest, text: `${(rest / 1048576).toFixed(2)} GB`, slot: 5 });
+  donut($("#focus-donut"), shown, `${memGb.toFixed(1)} GB`, "total");
+
+  const history = appHistory.get(chosenName) ?? [];
+  drawLines($("#focus-chart"), history, [{ cls: "cpu", get: (p) => p.cpu, area: "g-focus" }, { cls: "memory", get: (p) => p.memory }], {
+    id: "focus", height: 190, yMax: (d) => Math.max(5, niceMax(Math.max(...d.map((p) => Math.max(p.cpu, p.memory))) * 1.2)), axis: (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)}%`,
+    tip: (p) => [["CPU", `${p.cpu.toFixed(1)}%`], ["Memory", `${p.memory.toFixed(1)}% of RAM`]]
+  });
+
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const [label, num] of [["Part", false], ["Role", false], ["ID", true], ["CPU", true], ["Memory", true], ["", false]] as const) { const th = el("th", num ? "num" : "", label); head.append(th); }
+  const thead = el("thead");
+  thead.append(head);
+  table.append(thead);
+  const body = el("tbody");
+  const procs = group.procs.slice().sort((a, b) => b.memKb - a.memKb);
+  const maxKb = Math.max(1, ...procs.map((p) => p.memKb));
+  for (const p of procs.slice(0, 12)) {
+    const tr = el("tr");
+    const bar = el("div", "sizebar");
+    const fill = el("i");
+    fill.style.width = `${Math.max(2, (p.memKb / maxKb) * 100)}%`;
+    bar.append(fill);
+    const cells: [string, string][] = [[p.name, ""], [roleOf(p.name), ""], [String(p.pid), "num"], [`${(p.cpu / cores).toFixed(1)}%`, "num"], [`${(p.memKb / 1048576).toFixed(2)} GB`, "num"]];
+    for (const [text, cls] of cells) tr.append(el("td", cls, text));
+    const barCell = el("td");
+    barCell.append(bar);
+    tr.append(barCell);
+    body.append(tr);
+  }
+  if (procs.length > 12) { const tr = el("tr"); const td = el("td", "", `and ${procs.length - 12} smaller process${procs.length - 12 === 1 ? "" : "es"}`); td.colSpan = 6; tr.append(td); body.append(tr); }
+  table.append(body);
+  const wrap = el("div", "scroll");
+  wrap.append(table);
+  $("#focus-table").replaceChildren(wrap);
+}
+
+$("#focus-app").addEventListener("change", (event) => { focusApp = (event.target as HTMLSelectElement).value; renderFocus(); });
+
 async function refreshTopApps(): Promise<void> {
   if (!document.querySelector("#tab-overview.active")) return;
   try {
@@ -247,6 +334,20 @@ async function refreshTopApps(): Promise<void> {
       map.set(key, g);
     }
     const groups = [...map.entries()].map(([name, g]) => ({ name, ...g }));
+    const procsByGroup = new Map<string, ProcessRow[]>();
+    for (const row of rows) { const key = groupName(row.name); const list = procsByGroup.get(key); if (list) list.push(row); else procsByGroup.set(key, [row]); }
+    lastGroups = groups.map((g) => ({ name: g.name, cpu: g.cpu, memKb: g.memKb, procs: procsByGroup.get(g.name) ?? [] }));
+    const now = Date.now();
+    const coresNow = Math.max(1, state.host?.cpus ?? 1);
+    const ramKb = state.host ? state.host.memoryBytes / 1024 : 1;
+    for (const g of lastGroups) {
+      const list = appHistory.get(g.name) ?? [];
+      list.push({ t: now, cpu: g.cpu / coresNow, memory: (g.memKb / ramKb) * 100, disk: 0, load: 0 });
+      if (list.length > 90) list.shift();
+      appHistory.set(g.name, list);
+    }
+    for (const key of [...appHistory.keys()]) if (!lastGroups.some((g) => g.name === key)) appHistory.delete(key);
+    renderFocus();
     const cores = Math.max(1, state.host?.cpus ?? 1);
     const topCpu = groups.filter((g) => g.cpu >= 1).sort((a, b) => b.cpu - a.cpu).slice(0, 6);
     bars($("#top-cpu"), topCpu.map((g) => ({ name: g.count > 1 ? `${g.name} (${g.count})` : g.name, value: g.cpu, text: `${(g.cpu / cores).toFixed(0)}% of CPU` })), Math.max(10, ...topCpu.map((g) => g.cpu)), "cpu");
@@ -339,6 +440,48 @@ $<HTMLFormElement>("#thresholds").addEventListener("submit", async (event) => {
   }
 });
 
+/* ---------- Diagnose, baseline, watchlist ---------- */
+async function runDiagnose(): Promise<void> {
+  const button = $<HTMLButtonElement>("#diagnose-run");
+  const box = $("#diagnose-body");
+  button.disabled = true;
+  box.hidden = false;
+  box.replaceChildren(el("p", "muted", "Checking CPU, memory, disk, heat and startup…"));
+  try {
+    const result = await api.op("diagnose", {});
+    box.replaceChildren(el("h3", "", result.headline));
+    for (const f of result.findings) {
+      const card = el("div", "finding");
+      card.append(el("span", `chip ${f.severity === "high" ? "warn" : f.severity === "medium" ? "amber" : "muted-chip"}`, f.severity === "high" ? "Big" : f.severity === "medium" ? "Medium" : "Small"), el("strong", "", f.title), el("span", "", f.evidence), el("em", "", f.advice));
+      box.append(card);
+    }
+  } catch (error) {
+    box.replaceChildren(el("p", "muted", error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Could not check."));
+  } finally { button.disabled = false; }
+}
+$("#diagnose-run").addEventListener("click", () => void runDiagnose());
+
+async function refreshBaseline(): Promise<void> { try { baselineData = await api.op("baseline", {}); renderStats(); } catch { /* optional */ } }
+async function refreshWatch(): Promise<void> {
+  try {
+    const list = await api.op("watchlist", {});
+    $("#watch").hidden = list.length === 0;
+    const host = $("#watch-list");
+    host.replaceChildren();
+    for (const s of list) {
+      const row = el("div");
+      const left = el("div");
+      left.style.display = "grid";
+      left.append(el("b", "", s.name), el("span", "", `Grew by about ${Math.round(s.growthMb)} MB in ${Math.round(s.minutes)} minutes (${Math.round(s.perHourMb)} MB per hour)`));
+      row.append(left, el("span", "chip amber", `${s.nowGb.toFixed(1)} GB now`));
+      host.append(row);
+    }
+  } catch { /* optional */ }
+}
+setTimeout(() => { void refreshBaseline(); void refreshWatch(); }, 5000);
+setInterval(() => void refreshBaseline(), 300_000);
+setInterval(() => void refreshWatch(), 60_000);
+
 /* ---------- Summary ---------- */
 let insightModelsLoaded = false;
 async function runInsight(): Promise<void> {
@@ -366,6 +509,33 @@ async function runInsight(): Promise<void> {
 }
 $("#insight-run").addEventListener("click", () => void runInsight());
 setTimeout(() => void runInsight(), 4000);
+
+/* ---------- Ask your computer and report export ---------- */
+const plainError = (error: unknown, fallback: string): string => (error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : fallback);
+$("#ask-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const question = $<HTMLInputElement>("#ask-input").value.trim();
+  if (!question) return;
+  const body = $("#ask-body");
+  const run = $<HTMLButtonElement>("#ask-run");
+  const model = $<HTMLSelectElement>("#insight-model").value;
+  run.disabled = true;
+  body.hidden = false;
+  body.classList.add("busy");
+  body.textContent = model ? `Reading your history with ${model} on this computer…` : "Reading your history…";
+  api.op("ask", { question, model: model || null, hours: Number($<HTMLSelectElement>("#ask-range").value) })
+    .then((result) => { body.textContent = result.answer + (result.note ? `\n\n${result.note}` : ""); })
+    .catch((error: unknown) => { body.textContent = plainError(error, "Could not answer."); })
+    .finally(() => { body.classList.remove("busy"); run.disabled = false; });
+});
+$("#report-run").addEventListener("click", () => {
+  const button = $<HTMLButtonElement>("#report-run");
+  button.disabled = true;
+  api.op("exportReport", { hours: Number($<HTMLSelectElement>("#ask-range").value), model: $<HTMLSelectElement>("#insight-model").value || null })
+    .then((result) => { if (result.path) $("#insight-sub").textContent = `Report saved to ${result.path}`; })
+    .catch((error: unknown) => { $("#insight-sub").textContent = plainError(error, "Could not save the report."); })
+    .finally(() => { button.disabled = false; });
+});
 
 api.getLocalState().then((snapshot) => {
   state = snapshot;

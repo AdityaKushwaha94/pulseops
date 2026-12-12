@@ -34,6 +34,7 @@
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
     <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" class="fill"/></symbol>
     <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/></symbol>
@@ -83,9 +84,17 @@
           <section class="panel" id="insights">
             <div class="panel-head">
               <div><h2>Summary</h2><p id="insight-sub">A plain-language read of this computer. Runs on this device only.</p></div>
-              <div class="panel-tools"><select id="insight-model" class="select" aria-label="Summary source"><option value="">Built-in analysis</option></select><button id="insight-run" class="btn primary" type="button"><svg><use href="#i-zap"/></svg>Summarize</button></div>
+              <div class="panel-tools"><select id="insight-model" class="select" aria-label="Summary source"><option value="">Built-in analysis</option></select><button id="diagnose-run" class="btn" type="button"><svg><use href="#i-search"/></svg>Why is it slow?</button><button id="insight-run" class="btn primary" type="button"><svg><use href="#i-zap"/></svg>Summarize</button></div>
             </div>
             <div id="insight-body" class="insight-body">Collecting data…</div>
+            <div id="diagnose-body" class="diagnose" hidden></div>
+            <form id="ask-form" class="ask" autocomplete="off">
+              <input id="ask-input" type="text" maxlength="500" placeholder="Ask your computer, for example: why was it slow yesterday afternoon?" aria-label="Ask your computer">
+              <select id="ask-range" class="select" aria-label="History to use"><option value="24">Last 24 hours</option><option value="168" selected>Last 7 days</option></select>
+              <button id="ask-run" class="btn primary" type="submit">Ask</button>
+              <button id="report-run" class="btn" type="button" title="Save a PDF report for the selected period"><svg><use href="#i-download"/></svg>Export report</button>
+            </form>
+            <div id="ask-body" class="insight-body ask-body" hidden></div>
             <details class="facts"><summary>What was analyzed</summary><pre id="insight-facts" class="out"></pre></details>
           </section>
           <section class="panel">
@@ -98,9 +107,22 @@
             </div>
             <div id="chart" class="chart"></div>
           </section>
+          <section class="panel" id="watch" hidden>
+            <div class="panel-head"><div><h2>Keep an eye on</h2><p>Apps whose memory keeps growing and may be leaking</p></div></div>
+            <div id="watch-list" class="watch"></div>
+          </section>
+          <section class="panel" id="focus">
+            <div class="panel-head">
+              <div><h2 id="focus-title">Top app</h2><p id="focus-sub">Finding the app using the most…</p></div>
+              <div class="panel-tools"><select id="focus-app" class="select" aria-label="Choose an app"></select></div>
+            </div>
+            <div id="focus-stats" class="focus-stats"></div>
+            <div class="focus-grid"><div><p class="mini-title">Memory by part</p><div id="focus-donut" class="donut-wrap"></div></div><div><p class="mini-title">This app over time <span class="legend inline"><span><i class="l-cpu"></i>CPU</span><span><i class="l-memory"></i>Share of memory</span></span></p><div id="focus-chart" class="chart small"></div></div></div>
+            <div><p class="mini-title">Its sub-processes</p><div id="focus-table"></div></div>
+          </section>
           <div class="grid-2">
             <section class="panel">
-              <div class="panel-head"><div><h2>Internet speed</h2><p id="net-now">Waiting for data…</p></div><div class="legend"><span><i class="l-down"></i>Download</span><span><i class="l-up"></i>Upload</span></div></div>
+              <div class="panel-head"><div><h2>Network speed</h2><p id="net-now">Waiting for data…</p></div><div class="legend"><span><i class="l-down"></i>Download</span><span><i class="l-up"></i>Upload</span></div></div>
               <div id="net-chart" class="chart small"></div>
             </section>
             <section class="panel">

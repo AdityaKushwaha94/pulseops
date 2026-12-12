@@ -5,7 +5,12 @@ import * as apps from "./apps";
 import * as scan from "./scan";
 import * as health from "./health";
 import { checkForUpdates } from "./updater";
-import { buildFacts, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
+import { buildFacts, chatWithModel, groupProcesses, localModels, summarizeByRules, summarizeWithModel, type InsightInput } from "./insights";
+import { ASK_SYSTEM, answerWithoutModel, buildDigest, buildReportHtml, digestText } from "./report";
+import { diagnose } from "./diagnose";
+import { runSpeedTest } from "./speedtest";
+import { createLeakWatcher } from "./leaks";
+import { execFile } from "node:child_process";
 import { createSampler, defaultThresholds, sanitizeThresholds } from "./sampler";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import path from "node:path";
@@ -39,6 +44,10 @@ let sampler: ReturnType<typeof createSampler> | undefined;
 let store: Store | undefined;
 let tray: ReturnType<typeof createTray> | undefined;
 let pruneTimer: NodeJS.Timeout | undefined;
+let leakTimer: NodeJS.Timeout | undefined;
+let usageTimer: NodeJS.Timeout | undefined;
+let usagePending = { rx: 0, tx: 0 };
+let leaks: ReturnType<typeof createLeakWatcher> | undefined;
 let connectionMessage = "";
 
 function parseServerUrl(value: unknown): string {
@@ -214,6 +223,16 @@ function createLocalWindow(): BrowserWindow {
   return window;
 }
 
+function swapUsed(): Promise<number> {
+  if (process.platform !== "darwin") return Promise.resolve(0);
+  return new Promise((resolve) => {
+    execFile("sysctl", ["-n", "vm.swapusage"], { timeout: 3000, encoding: "utf8" }, (error, stdout) => {
+      const used = /used = ([\d.]+)M/.exec(stdout)?.[1];
+      resolve(error || !used ? 0 : Number(used) / 1024);
+    });
+  });
+}
+
 function audit(action: string, detail: string): void {
   try { store?.audit(action, detail); } catch { /* history is best effort */ }
 }
@@ -244,6 +263,9 @@ function stopLocalMode(): void {
   sampler?.stop();
   sampler = undefined;
   clearInterval(pruneTimer);
+  clearInterval(leakTimer);
+  clearInterval(usageTimer);
+  leaks = undefined;
   tray?.destroy();
   tray = undefined;
   store?.close();
@@ -262,11 +284,47 @@ async function startLocalMode(): Promise<void> {
       store = undefined;
     }
     const engine = createRuleEngine(() => store?.rules() ?? [], (rule, point) => { void runRuleAction(rule, point); });
+    leaks = createLeakWatcher((suspect) => {
+      notify(`${suspect.name} may be leaking memory`, `Its memory has grown by about ${Math.round(suspect.perHourMb)} MB per hour and is now ${suspect.nowGb.toFixed(1)} GB. Restarting it will release the memory.`);
+      audit("leak.suspected", `${suspect.name}: +${Math.round(suspect.perHourMb)} MB/h over ${Math.round(suspect.minutes)} min, now ${suspect.nowGb.toFixed(1)} GB`);
+    });
+    const sampleApps = async (): Promise<void> => {
+      try { leaks?.record(Date.now(), groupProcesses(await ops.processes())); } catch { /* try again next minute */ }
+    };
+    void sampleApps();
+    leakTimer = setInterval(() => void sampleApps(), 60_000);
+    leakTimer.unref();
+    const today = (): string => new Date().toLocaleDateString("en-CA");
+    const lastApp = new Map<string, { rx: number; tx: number }>();
+    const flushUsage = async (): Promise<void> => {
+      try {
+        if (usagePending.rx || usagePending.tx) { store?.addUsage(today(), usagePending.rx, usagePending.tx); usagePending = { rx: 0, tx: 0 }; }
+        const rows = await apps.netCumulative();
+        if (!rows.length) return;
+        const delta = new Map<string, AppUsageRow>();
+        for (const row of rows) {
+          const before = lastApp.get(row.key);
+          lastApp.set(row.key, { rx: row.rx, tx: row.tx });
+          if (!before) continue;
+          const rx = row.rx >= before.rx ? row.rx - before.rx : row.rx;
+          const tx = row.tx >= before.tx ? row.tx - before.tx : row.tx;
+          const entry = delta.get(row.name) ?? { name: row.name, rx: 0, tx: 0 };
+          entry.rx += rx; entry.tx += tx;
+          delta.set(row.name, entry);
+        }
+        store?.addAppUsage(today(), [...delta.values()]);
+        for (const key of [...lastApp.keys()]) if (!rows.some((r) => r.key === key)) lastApp.delete(key);
+      } catch { /* try again next time */ }
+    };
+    usageTimer = setInterval(() => void flushUsage(), 60_000);
+    usageTimer.unref();
     tray = createTray({ onOpen: () => { createLocalWindow(); }, onQuit: () => app.quit() });
     sampler = createSampler({
       thresholds: await readThresholds(),
       onSample: (point, alerts) => {
         try { store?.addSample(point); } catch { /* history is best effort */ }
+        usagePending.rx += point.netInBytes ?? 0;
+        usagePending.tx += point.netOutBytes ?? 0;
         engine.evaluate(point);
         tray?.update(point);
         if (localWindow && !localWindow.isDestroyed()) localWindow.webContents.send("pulseops:sample", { point, alerts });
@@ -420,6 +478,46 @@ const readOnlyOps: Record<string, Handler> = {
     }
     return { source: "rules", model: "", text: summarizeByRules(input), facts, models, note: "" };
   },
+  ask: async ({ question, model, hours }: OpMap["ask"]["args"]): Promise<OpMap["ask"]["result"]> => {
+    if (!store) throw new Error("History is unavailable.");
+    const text = String(question ?? "").trim();
+    if (!text || text.length > 500) throw new Error("Type a question of up to 500 characters.");
+    const digest = buildDigest(store, Number(hours) === 24 ? 24 : 168);
+    const models = await localModels();
+    if (model && models.includes(String(model))) {
+      try {
+        const answer = await chatWithModel(String(model), ASK_SYSTEM, `Recorded history:\n${digestText(digest)}\n\nQuestion: ${text}`);
+        audit("ask.model", `${model}`);
+        return { answer, source: "model", model: String(model), note: "" };
+      } catch (error) {
+        return { answer: answerWithoutModel(digest), source: "history", model: "", note: `The local model failed (${error instanceof Error ? error.message : "unknown error"}).` };
+      }
+    }
+    return { answer: answerWithoutModel(digest), source: "history", model: "", note: models.length ? "Pick a local model to get a written answer." : "Install Ollama and pull a model to get written answers." };
+  },
+  dataUsage: () => {
+    const base = store ? store.usageDays(400) : { days: [], since: "" };
+    const day = new Date().toLocaleDateString("en-CA");
+    const days = base.days.slice();
+    const last = days.at(-1);
+    if (last && last.day === day) days[days.length - 1] = { day, rx: last.rx + usagePending.rx, tx: last.tx + usagePending.tx };
+    else if (usagePending.rx || usagePending.tx) days.push({ day, rx: usagePending.rx, tx: usagePending.tx });
+    return { days, since: base.since || (days[0]?.day ?? "") };
+  },
+  appUsage: ({ days }: OpMap["appUsage"]["args"]): OpMap["appUsage"]["result"] => {
+    if (process.platform !== "darwin") return { supported: false, note: "Per-app data totals are available on macOS. Windows and Linux do not expose them without a privileged helper.", rows: [] };
+    const span = Math.min(Math.max(Math.floor(Number(days)) || 1, 1), 400);
+    const since = new Date(Date.now() - (span - 1) * 86400000).toLocaleDateString("en-CA");
+    return { supported: true, note: "Counted while PulseOps runs. This can be lower than the total above, because system services, virtual machines and short-lived apps are not always attributed to an app.", rows: store?.appUsage(since) ?? [] };
+  },
+  watchlist: () => leaks?.suspects() ?? [],
+  baseline: () => (store ? store.baseline() : { ready: false, cpu: 0, memory: 0, disk: 0, samples: 0 }),
+  diagnose: async (): Promise<OpMap["diagnose"]["result"]> => {
+    if (!sampler) throw new Error("Local monitoring is unavailable.");
+    const snapshot = sampler.snapshot();
+    const [processes, report, startup, swapUsedGb] = await Promise.all([ops.processes(), health.healthReport(), ops.startupItems().catch(() => []), swapUsed()]);
+    return diagnose({ host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks, startupCount: startup.length, uptimeDays: os.uptime() / 86400, swapUsedGb });
+  },
   health: () => health.healthReport(),
   checkUpdates: () => health.checkUpdates(),
   apps: () => apps.listApps(),
@@ -482,6 +580,11 @@ const guardedOps: Record<string, Handler> = {
     audit("settings.open", String(id));
     return { opened: true };
   },
+  async speedTest() {
+    if (!await askConfirm("Run an internet speed test?", "PulseOps will download and upload for about 9 seconds each (roughly 50 to 100 MB on a fast connection, less on a slow one) with Cloudflare's public speed server (speed.cloudflare.com). Nothing about you or this computer is sent. Skip it on a metered connection.", "Run test")) return { cancelled: true };
+    audit("speedtest", "Cloudflare");
+    return runSpeedTest();
+  },
   async openAppSettings() {
     await shell.openExternal(process.platform === "win32" ? "ms-settings:appsfeatures" : "x-apple.systempreferences:com.apple.preference.general");
     return { opened: true };
@@ -500,6 +603,32 @@ const guardedOps: Record<string, Handler> = {
     }
     audit("app.uninstall", `${path.basename(appPath)}: ${trashed} item(s) moved to the trash, ${failed} failed`);
     return { trashed, failed };
+  },
+  async exportReport({ hours, model }: OpMap["exportReport"]["args"]) {
+    if (!store || !sampler) throw new Error("History is unavailable.");
+    const span = Number(hours) === 24 ? 24 : 168;
+    const digest = buildDigest(store, span);
+    const snapshot = sampler.snapshot();
+    const [processes, report, models] = await Promise.all([ops.processes(), health.healthReport(), localModels()]);
+    const input: InsightInput = { host: snapshot.host, thresholds: snapshot.thresholds, recent: snapshot.history.slice(-300), alerts: snapshot.alerts, processes, checks: report.checks };
+    let summary = summarizeByRules(input);
+    let summarySource = "Built-in analysis, no AI model used.";
+    if (model && models.includes(String(model))) {
+      try { summary = await summarizeWithModel(String(model), buildFacts(input).facts); summarySource = `Written by ${model}, running on this device.`; } catch { /* keep built-in summary */ }
+    }
+    const topApps = groupProcesses(processes).sort((a, b) => b.memKb - a.memKb).slice(0, 5).map((g) => `${g.name}: ${(g.memKb / 1048576).toFixed(1)} GB memory, ${g.cpu.toFixed(0)}% CPU`);
+    const html = buildReportHtml({ digest, hostLine: `${os.hostname()} · ${snapshot.host.platform} ${snapshot.host.arch} · ${snapshot.host.cpus} cores`, summary, summarySource, warnings: report.checks.filter((c) => c.status === "warn").map((c) => `${c.label}: ${c.detail}`), topApps });
+    const options: Electron.SaveDialogOptions = { title: "Save report", defaultPath: path.join(app.getPath("documents"), `PulseOps report ${new Date().toLocaleDateString("en-CA")}.pdf`), filters: [{ name: "PDF", extensions: ["pdf"] }] };
+    const chosen = await (localWindow ? dialog.showSaveDialog(localWindow, options) : dialog.showSaveDialog(options));
+    if (chosen.canceled || !chosen.filePath) return { cancelled: true };
+    const printer = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false, contextIsolation: true } });
+    try {
+      await printer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      const pdf = await printer.webContents.printToPDF({ printBackground: true, pageSize: "A4", margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } });
+      await writeFile(chosen.filePath, pdf);
+    } finally { printer.destroy(); }
+    audit("report.export", `${span} hours saved as ${path.basename(chosen.filePath)}`);
+    return { path: chosen.filePath };
   },
   async revealItem({ path: value }: OpMap["revealItem"]["args"]) { shell.showItemInFolder(ops.absPath(value)); return { revealed: true }; },
   async chooseFolder() {
